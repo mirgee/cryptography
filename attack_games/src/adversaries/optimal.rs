@@ -1,0 +1,89 @@
+use std::sync::Arc;
+
+use rand::RngCore;
+
+use crate::analysis::{conditional_distribution, CiphertextDistribution, PROBABILITY_EPSILON};
+use crate::core::{
+    Adversary, AdversaryTrial, ChallengePair, ChallengeView, CipherBundle, EnumerableCipher, Error,
+    Result,
+};
+
+/// Bayes-optimal adversary for a small deterministic enumerable cipher.
+///
+/// It compares `P[c | m0]` with `P[c | m1]` using the actual weighted key
+/// distribution and guesses the more likely message. Ties are broken randomly.
+pub struct OptimalLikelihoodAdversary {
+    cipher: Arc<dyn EnumerableCipher>,
+    pair: ChallengePair,
+    distribution0: CiphertextDistribution,
+    distribution1: CiphertextDistribution,
+}
+
+impl OptimalLikelihoodAdversary {
+    /// Precomputes both public conditional distributions.
+    pub fn new(cipher: &CipherBundle, pair: ChallengePair) -> Result<Self> {
+        let enumerable = cipher.enumerable().ok_or_else(|| {
+            Error::Incompatible(
+                "the optimal likelihood adversary requires an enumerable cipher".to_owned(),
+            )
+        })?;
+        let distribution0 = conditional_distribution(enumerable.as_ref(), &pair.m0)?;
+        let distribution1 = conditional_distribution(enumerable.as_ref(), &pair.m1)?;
+        Ok(Self {
+            cipher: enumerable.clone(),
+            pair,
+            distribution0,
+            distribution1,
+        })
+    }
+}
+
+struct Trial {
+    pair: ChallengePair,
+    distribution0: CiphertextDistribution,
+    distribution1: CiphertextDistribution,
+}
+
+impl AdversaryTrial for Trial {
+    fn choose_messages(&mut self, _rng: &mut dyn RngCore) -> Result<ChallengePair> {
+        Ok(self.pair.clone())
+    }
+
+    fn guess(&mut self, view: &ChallengeView<'_>, rng: &mut dyn RngCore) -> Result<bool> {
+        let p0 = self.distribution0.probability(view.ciphertext);
+        let p1 = self.distribution1.probability(view.ciphertext);
+        if (p0 - p1).abs() <= PROBABILITY_EPSILON {
+            Ok(rng.next_u32() & 1 == 1)
+        } else {
+            Ok(p1 > p0)
+        }
+    }
+}
+
+impl Adversary for OptimalLikelihoodAdversary {
+    fn name(&self) -> &str {
+        "Optimal likelihood"
+    }
+
+    fn fresh_trial(&self) -> Box<dyn AdversaryTrial> {
+        Box::new(Trial {
+            pair: self.pair.clone(),
+            distribution0: self.distribution0.clone(),
+            distribution1: self.distribution1.clone(),
+        })
+    }
+
+    fn validate(&self, cipher: &CipherBundle) -> Result<()> {
+        self.pair.validate()?;
+        let actual = cipher.enumerable().ok_or_else(|| {
+            Error::Incompatible("optimal likelihood requires enumeration".to_owned())
+        })?;
+        if Arc::ptr_eq(&self.cipher, actual) {
+            Ok(())
+        } else {
+            Err(Error::Incompatible(
+                "the likelihood model was built for a different cipher".to_owned(),
+            ))
+        }
+    }
+}

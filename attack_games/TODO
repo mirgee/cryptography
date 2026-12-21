@@ -1,0 +1,2 @@
+* There is a closed form for log P[K = k] in biased key adversary based on Hamming weight
+* Conditional distributions will underflow to 0 for large key sizes
