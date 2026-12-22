@@ -1,2 +1,20 @@
-* There is a closed form for log P[K = k] in biased key adversary based on Hamming weight
-* Conditional distributions will underflow to 0 for large key sizes
+# Fixes
+
+* key_probability: Hamming-weight closed form in log space; fixes underflow
+
+# New ciphers
+
+* Even-parity OTP: parity(c)=parity(m); Shannon witness; TV=1
+* Byte-shift/Vigenere cipher; 1 byte perfect, 2+ leaks (affine variant)
+
+# Analysis, proofs, and stats
+
+* Biased-OTP MAP recovery: argmax_m P[m|c], closed form
+* Prove likelihood-ratio optimality ((1+TV)/2 upper bound)
+
+# New games (engine v2)
+
+* Distinguishing family: SSadv = 2x our advantage; OTP vs biased (wt threshold)
+* Two-time pad: key reuse; c1^c2 = m1^m2; crib-drag demo
+* Key-recovery game; SS=>KR; ignored-key identity breaks converse
+* Message-recovery game; SS vs MR separation (random vs chosen msg)
