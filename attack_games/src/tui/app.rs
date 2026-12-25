@@ -10,18 +10,42 @@ use crate::experiment::{ExperimentConfig, ExperimentHandle, WorkerEvent};
 use crate::games::SemanticSecurityGame;
 
 use super::config::ExperimentForm;
+use super::preview::ExampleView;
 
 const FULL_MESSAGE_LIMIT: usize = 256;
 
 /// Top-level terminal pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
-    /// Configuration and empirical charts.
+    /// Component selection and a deterministic example.
+    Configuration,
+    /// Empirical charts for the current or previous run.
     Experiment,
-    /// Exhaustive distributions and secrecy checks.
+    /// Security summary, exhaustive distributions, and secrecy checks.
     ExactAnalysis,
     /// Keybindings and mathematical interpretation.
     Help,
+}
+
+impl Tab {
+    /// Short screen name shown in the header.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Configuration => "configuration",
+            Self::Experiment => "experiment",
+            Self::ExactAnalysis => "security & exact analysis",
+            Self::Help => "help",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Configuration => Self::Experiment,
+            Self::Experiment => Self::ExactAnalysis,
+            Self::ExactAnalysis => Self::Help,
+            Self::Help => Self::Configuration,
+        }
+    }
 }
 
 /// User-visible experiment lifecycle.
@@ -94,6 +118,10 @@ pub struct ExactView {
 pub struct App {
     /// Mutable configuration form.
     pub form: ExperimentForm,
+    /// Deterministic illustration built from the last committed configuration.
+    pub example: Option<ExampleView>,
+    /// Persistent reason the current form cannot start, or `None` when valid.
+    pub config_error: Option<String>,
     /// Current page.
     pub tab: Tab,
     /// Current worker lifecycle state.
@@ -129,9 +157,11 @@ impl Default for App {
 impl App {
     /// Creates an idle application with safe one-byte OTP defaults.
     pub fn new() -> Self {
-        Self {
+        let mut app = Self {
             form: ExperimentForm::default(),
-            tab: Tab::Experiment,
+            example: None,
+            config_error: None,
+            tab: Tab::Configuration,
             status: RunStatus::Idle,
             stats: RunningStats::default(),
             history: Vec::new(),
@@ -144,7 +174,10 @@ impl App {
             should_quit: false,
             worker: None,
             last_launch: None,
-        }
+        };
+        app.refresh_preview();
+        app.refresh_config_status();
+        app
     }
 
     /// Starts the current form. A blank seed uses fresh OS randomness.
@@ -155,12 +188,10 @@ impl App {
             return;
         }
         let form = self.form.clone();
+        self.refresh_config_status();
         let seed = match form.build() {
             Ok(configuration) => configuration.seed.unwrap_or_else(random_seed),
-            Err(error) => {
-                self.last_error = Some(error.to_string());
-                return;
-            }
+            Err(_) => return, // the reason is already shown as `config_error`
         };
         self.start_form(form, seed);
     }
@@ -212,6 +243,7 @@ impl App {
                         self.worker = Some(worker);
                         self.form = form.clone();
                         self.last_launch = Some((form, seed));
+                        self.tab = Tab::Experiment;
                         self.status = RunStatus::Running;
                         self.stats = RunningStats::default();
                         self.history.clear();
@@ -311,6 +343,36 @@ impl App {
         }
     }
 
+    /// Rebuilds the fixed-seed configuration illustration after a committed edit.
+    pub fn refresh_preview(&mut self) {
+        self.example = ExampleView::build_with_fallback(&self.form).ok();
+    }
+
+    /// Recomputes whether the current form can start.
+    ///
+    /// This runs the full validation including game-level checks such as the
+    /// leaked-bit pair constraint, so the reason is visible before `s` is
+    /// pressed and starting is effectively disabled while it remains set.
+    pub fn refresh_config_status(&mut self) {
+        self.config_error = match self.form.build() {
+            Ok(configuration) => {
+                match SemanticSecurityGame::new(configuration.cipher, configuration.adversary) {
+                    Ok(_) => None,
+                    Err(error) => Some(error.to_string()),
+                }
+            }
+            Err(error) => Some(error.to_string()),
+        };
+    }
+
+    /// Configuration associated with the latest run, or the current form before one.
+    pub fn run_form(&self) -> &ExperimentForm {
+        self.last_launch
+            .as_ref()
+            .map(|(form, _)| form)
+            .unwrap_or(&self.form)
+    }
+
     /// Recomputes exhaustive pair distributions and the full-space secrecy check.
     pub fn refresh_exact(&mut self) {
         let result = (|| -> Result<ExactView> {
@@ -369,8 +431,14 @@ impl App {
                     self.form.commit_edit();
                     self.exact = None;
                     self.theoretical_advantage = None;
+                    self.refresh_preview();
+                    self.refresh_config_status();
                 }
-                KeyCode::Esc => self.form.cancel_edit(),
+                KeyCode::Esc => {
+                    self.form.cancel_edit();
+                    self.refresh_preview();
+                    self.refresh_config_status();
+                }
                 KeyCode::Backspace => self.form.backspace(),
                 KeyCode::Char(character) => self.form.push_char(character),
                 _ => {}
@@ -380,14 +448,17 @@ impl App {
 
         match key.code {
             KeyCode::Char('q') => self.should_quit = true,
-            KeyCode::Tab => self.select_tab(match self.tab {
-                Tab::Experiment => Tab::ExactAnalysis,
-                Tab::ExactAnalysis => Tab::Help,
-                Tab::Help => Tab::Experiment,
-            }),
-            KeyCode::Char('1') => self.select_tab(Tab::Experiment),
-            KeyCode::Char('2') => self.select_tab(Tab::ExactAnalysis),
-            KeyCode::Char('3') => self.select_tab(Tab::Help),
+            KeyCode::Tab => {
+                let mut next = self.tab.next();
+                if next == Tab::Configuration && self.status.is_active() {
+                    next = Tab::Experiment;
+                }
+                self.select_tab(next);
+            }
+            KeyCode::Char('1') => self.select_tab(Tab::Configuration),
+            KeyCode::Char('2') => self.select_tab(Tab::Experiment),
+            KeyCode::Char('3') => self.select_tab(Tab::ExactAnalysis),
+            KeyCode::Char('4') => self.select_tab(Tab::Help),
             KeyCode::Char('s') => self.start_current(),
             KeyCode::Char('p') => {
                 if self.status == RunStatus::Paused {
@@ -399,8 +470,8 @@ impl App {
             KeyCode::Char('c') => self.cancel(),
             KeyCode::Char('r') => self.restart(),
             KeyCode::Char('x') => self.refresh_exact(),
-            KeyCode::Up if self.tab == Tab::Experiment => self.form.select_previous(),
-            KeyCode::Down if self.tab == Tab::Experiment => self.form.select_next(),
+            KeyCode::Up if self.tab == Tab::Configuration => self.form.select_previous(),
+            KeyCode::Down if self.tab == Tab::Configuration => self.form.select_next(),
             KeyCode::Left | KeyCode::Right if self.tab == Tab::ExactAnalysis => {
                 if key.code == KeyCode::Left {
                     self.distribution_offset = self.distribution_offset.saturating_sub(1);
@@ -409,24 +480,39 @@ impl App {
                 }
             }
             KeyCode::Left | KeyCode::Right
-                if self.tab == Tab::Experiment && !self.status.is_active() =>
+                if self.tab == Tab::Configuration && !self.status.is_active() =>
             {
                 if self.form.cycle_selected(key.code == KeyCode::Right) {
                     self.exact = None;
                     self.theoretical_advantage = None;
+                    self.refresh_preview();
+                    self.refresh_config_status();
                 }
             }
-            KeyCode::Enter if self.tab == Tab::Experiment && !self.status.is_active() => {
+            KeyCode::Enter if self.tab == Tab::Configuration && !self.status.is_active() => {
                 self.form.begin_edit();
+                if self.form.editing {
+                    self.example = None;
+                }
             }
             _ => {}
         }
     }
 
     fn select_tab(&mut self, tab: Tab) {
+        if tab == Tab::Configuration && self.status.is_active() {
+            self.last_error =
+                Some("configuration is locked while a run is active; cancel it first".to_owned());
+            return;
+        }
         self.tab = tab;
-        if tab == Tab::ExactAnalysis && self.exact.is_none() {
-            self.refresh_exact();
+        match tab {
+            Tab::Configuration => {
+                self.refresh_preview();
+                self.refresh_config_status();
+            }
+            Tab::ExactAnalysis if self.exact.is_none() => self.refresh_exact(),
+            _ => {}
         }
     }
 
@@ -462,6 +548,53 @@ mod tests {
     use super::{App, RunStatus, Tab};
 
     #[test]
+    fn invalid_commit_disables_start_until_fixed() {
+        let mut app = App::new();
+        app.form.selected = crate::tui::Field::Trials;
+        app.form.begin_edit();
+        app.form.backspace();
+        app.form.backspace();
+        app.form.backspace();
+        app.form.backspace();
+        app.form.push_char('0');
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(app
+            .config_error
+            .as_deref()
+            .unwrap()
+            .contains("trial count must be positive"));
+        app.start_current();
+        assert_eq!(app.status, RunStatus::Idle);
+        assert_eq!(app.tab, Tab::Configuration);
+        assert!(app.last_error.is_none());
+
+        app.form.selected = crate::tui::Field::Trials;
+        app.form.begin_edit();
+        app.form.backspace();
+        app.form.push_char('5');
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(app.config_error.is_none());
+    }
+
+    #[test]
+    fn leaked_bit_pair_constraint_is_reported_without_running() {
+        let mut app = App::new();
+        app.form.cipher = crate::tui::CipherChoice::LeakedBitOtp;
+        app.form.adversary = crate::tui::AdversaryChoice::LeakedBit;
+        app.form.parameter = "0".to_owned();
+        app.form.m0 = "00".to_owned();
+        app.form.m1 = "02".to_owned();
+        app.refresh_config_status();
+        assert!(app
+            .config_error
+            .as_deref()
+            .unwrap()
+            .contains("differ at the leaked bit"));
+        app.start_current();
+        assert_eq!(app.status, RunStatus::Idle);
+    }
+
+    #[test]
     fn text_editing_does_not_trigger_global_commands() {
         let mut app = App::new();
         app.form.selected = crate::tui::Field::Seed;
@@ -472,8 +605,18 @@ mod tests {
         assert_eq!(app.form.seed, "12");
         assert!(!app.should_quit);
         app.handle_key(KeyEvent::from(KeyCode::Enter));
-        app.handle_key(KeyEvent::from(KeyCode::Char('2')));
+        app.handle_key(KeyEvent::from(KeyCode::Char('3')));
         assert_eq!(app.tab, Tab::ExactAnalysis);
+    }
+
+    #[test]
+    fn active_run_locks_the_configuration_screen() {
+        let mut app = App::new();
+        app.tab = Tab::Experiment;
+        app.status = RunStatus::Running;
+        app.handle_key(KeyEvent::from(KeyCode::Char('1')));
+        assert_eq!(app.tab, Tab::Experiment);
+        assert!(app.last_error.unwrap().contains("configuration is locked"));
     }
 
     #[test]
@@ -481,7 +624,9 @@ mod tests {
         let mut app = App::new();
         app.form.seed = "91".to_owned();
         app.form.trials = "32".to_owned();
+        assert_eq!(app.tab, Tab::Configuration);
         app.start_current();
+        assert_eq!(app.tab, Tab::Experiment);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.status != RunStatus::Completed {
             app.poll_worker();

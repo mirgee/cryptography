@@ -93,17 +93,37 @@ class Smoke:
 def main() -> None:
     smoke = Smoke()
     try:
-        smoke.wait_for("Attack Games")
-        # Seed field: Game -> Cipher -> length -> parameter -> adversary -> m0 -> m1 -> trials -> seed.
-        smoke.send("\x1b[B" * 8)
+        smoke.wait_for_all("Attack Games", "CIPHER", "ADVERSARY")
+
+        # Adversary cycling: with the OTP fixed, only compatible choices are
+        # visited (Optimal likelihood); the cipher never changes.
+        smoke.send("\x1b[B" * 2)  # Game -> Cipher -> Adversary
+        smoke.send("\x1b[D")  # Random -> Optimal
+        smoke.wait_for_all("Optimal", "One-time")
+        smoke.send("\x1b[C")  # Optimal -> Random guessing
+        smoke.send("\x1b[B" * 6)  # Adversary -> length -> m0 -> m1 -> trials -> parameter -> Seed
+
+        # Seed field: Game -> Cipher -> Adversary -> length -> m0 -> m1 -> trials -> parameter -> seed.
         smoke.send("\r123\r")
         smoke.send("s")
-        smoke.wait_for_all("completed", "seed: 123")
+        smoke.wait_for_all("1000/1000 trials", "seed: 123")
 
         # Increase trials so pause/resume can be observed deterministically.
-        smoke.send("\x1b[A")  # seed -> trials
+        smoke.send("1")
+        smoke.wait_for_all("CIPHER", "ADVERSARY")
+        smoke.send("\x1b[A" * 2)  # seed -> parameter -> trials
         smoke.send("\r")
         smoke.send("\x7f" * 4)
+        smoke.send("0\r")  # trial count 0 is invalid: start must be refused
+        smoke.wait_for_all("Invalid:", "disabled")
+        smoke.send("s")
+        # Still able to return to the configuration screen: the run was refused.
+        smoke.send("3")
+        smoke.wait_for("EXACT")
+        smoke.send("1")
+        smoke.wait_for_all("CIPHER", "ADVERSARY")
+        smoke.send("\r")
+        smoke.send("\x7f")
         smoke.send("1000000\r")
         smoke.send("s")
         smoke.wait_for("running")
@@ -119,20 +139,25 @@ def main() -> None:
         smoke.send("c")
         smoke.wait_for("cancelled")
 
-        smoke.send("2")
+        smoke.send("3")
         smoke.wait_for_all(
-            "EXACT / EXHAUSTIVE",
-            "TV = 0.00000000",
-            "Perfect secrecy over all 256 messages: PASS",
+            "SECURITY",
+            "exact/exhaustive",
+            "0.00000000",
+            "PASS",
+            "exhaustive",
+            "256",
+            "NOT",
+            "MODELED",
             "0.00390625",
         )
-        smoke.send("3")
-        smoke.wait_for("Help and mathematics")
+        smoke.send("4")
+        smoke.wait_for_all("Help", "mathematics")
         smoke.send("q")
         smoke.process.wait(timeout=5)
         if smoke.process.returncode != 0:
             raise AssertionError(f"TUI returned {smoke.process.returncode}")
-        print("TUI smoke test passed: start/complete, pause/resume, cancel/restart, exact view, help, quit")
+        print("TUI smoke test passed: preview, compatible adversary cycling, invalid-start refusal, start/complete, pause/resume, cancel/restart, security table, help, quit")
     finally:
         smoke.close()
 

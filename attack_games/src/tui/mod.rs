@@ -6,7 +6,9 @@
 
 mod app;
 mod config;
+mod preview;
 mod render;
+mod security;
 
 pub use app::{App, ExactView, RunStatus, SecrecyView, Tab};
 pub use config::{AdversaryChoice, CipherChoice, ExperimentForm, Field};

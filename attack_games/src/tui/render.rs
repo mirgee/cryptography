@@ -9,8 +9,9 @@ use ratatui::Frame;
 
 use crate::analysis::{ConfidenceInterval, RunningStats};
 
-use super::app::{App, ExactView, RunStatus, SecrecyView, Tab};
-use super::config::{encode_hex, CipherChoice, Field};
+use super::app::{App, ExactView, RunStatus, Tab};
+use super::config::{CipherChoice, ExperimentForm, Field};
+use super::{preview, security};
 
 type ChartSeries = (Vec<(f64, f64)>, Vec<(f64, f64)>);
 
@@ -26,7 +27,8 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         .split(frame.area());
 
     let title = format!(
-        " Attack Games — Chapter 2 | {} | {}/{} trials | seed: {} ",
+        " Attack Games — Chapter 2 | {} | {} | {}/{} trials | seed: {} ",
+        app.tab.label(),
         app.status.label(),
         app.stats.trials(),
         app.total_trials,
@@ -46,6 +48,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     frame.render_widget(header, outer[0]);
 
     match app.tab {
+        Tab::Configuration => render_configuration_screen(frame, app, outer[1]),
         Tab::Experiment => render_experiment(frame, app, outer[1]),
         Tab::ExactAnalysis => render_exact(frame, app, outer[1]),
         Tab::Help => render_help(frame, outer[1]),
@@ -54,7 +57,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     let footer_text = if app.form.editing {
         "Enter: commit | Esc: restore | type digits/hex | Backspace: delete"
     } else {
-        "1/2/3 or Tab: pages | s: start | p: pause/resume | c: cancel | r: repeat | x: exact | q: quit"
+        "1 config | 2 run | 3 security | 4 help | Tab next | s start | p pause | c cancel | r repeat | x exact | q quit"
     };
     let footer = Paragraph::new(footer_text)
         .alignment(Alignment::Center)
@@ -62,12 +65,42 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     frame.render_widget(footer, outer[2]);
 }
 
-fn render_experiment(frame: &mut Frame<'_>, app: &App, area: Rect) {
+fn render_configuration_screen(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(44), Constraint::Min(20)])
         .split(area);
-    render_configuration(frame, app, columns[0]);
+    render_form(frame, &app.form, app.config_error.as_deref(), columns[0]);
+    preview::render_preview(frame, columns[1], app.example.as_ref(), app.form.editing);
+}
+
+fn render_experiment(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    if app.active_seed.is_none() {
+        frame.render_widget(
+            Paragraph::new(
+                "No experiment has started. Press 1 to configure components, then s to start.",
+            )
+            .block(
+                Block::default()
+                    .title(" EMPIRICAL experiment ")
+                    .borders(Borders::ALL),
+            )
+            .wrap(Wrap { trim: true }),
+            area,
+        );
+        return;
+    }
+
+    let columns = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(44), Constraint::Min(20)])
+        .split(area);
+    let sidebar = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(11), Constraint::Min(5)])
+        .split(columns[0]);
+    render_run_summary(frame, app.run_form(), sidebar[0]);
+    render_live_estimates(frame, app, sidebar[1]);
 
     let charts = Layout::default()
         .direction(Direction::Vertical)
@@ -77,20 +110,28 @@ fn render_experiment(frame: &mut Frame<'_>, app: &App, area: Rect) {
     render_advantage_chart(frame, app, charts[1]);
 }
 
-fn render_configuration(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let sections = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(14), Constraint::Min(5)])
-        .split(area);
-    let form = &app.form;
+fn render_form(
+    frame: &mut Frame<'_>,
+    form: &ExperimentForm,
+    config_error: Option<&str>,
+    area: Rect,
+) {
     let values = [
         (Field::Game, "Game", "Semantic bit guessing".to_owned()),
         (Field::Cipher, "Cipher", form.cipher.name().to_owned()),
+        (
+            Field::Adversary,
+            "Adversary",
+            form.adversary.name().to_owned(),
+        ),
         (
             Field::MessageLength,
             "Message bytes",
             form.message_len.clone(),
         ),
+        (Field::Message0, "m0 (hex)", form.m0.clone()),
+        (Field::Message1, "m1 (hex)", form.m1.clone()),
+        (Field::Trials, "Trials", form.trials.clone()),
         (
             Field::CipherParameter,
             form.cipher.parameter_label(),
@@ -100,14 +141,6 @@ fn render_configuration(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 form.parameter.clone()
             },
         ),
-        (
-            Field::Adversary,
-            "Adversary",
-            form.adversary.name().to_owned(),
-        ),
-        (Field::Message0, "m0 (hex)", form.m0.clone()),
-        (Field::Message1, "m1 (hex)", form.m1.clone()),
-        (Field::Trials, "Trials", form.trials.clone()),
         (
             Field::Seed,
             "Seed (blank = random)",
@@ -137,23 +170,76 @@ fn render_configuration(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Line::from(Span::styled(format!("{prefix}{label}: {value}"), style))
         })
         .collect::<Vec<_>>();
-    lines.push(Line::from(""));
-    lines.push(Line::from("↑/↓ select  ←/→ change  Enter edit"));
-    lines.push(Line::from(match form.cipher {
-        CipherChoice::RepeatingXor => "Use message bytes > key bytes to expose reuse.",
-        CipherChoice::BiasedOneTimePad => "Bias 0.5 is uniform; 0 or 1 is deterministic.",
-        CipherChoice::LeakedBitOtp => "m0/m1 must differ at the leaked bit for its attack.",
-        _ => "Exact analysis is independent of empirical success.",
-    }));
-    let widget = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .title(" Configuration ")
-                .borders(Borders::ALL),
-        )
-        .wrap(Wrap { trim: true });
-    frame.render_widget(widget, sections[0]);
+    lines.push(Line::from("↑/↓ select  ←/→ change  Enter edit  s start"));
+    match form.cipher {
+        CipherChoice::RepeatingXor => {
+            lines.push(Line::from("Use message bytes > key bytes to expose reuse."));
+        }
+        CipherChoice::BiasedOneTimePad => {
+            lines.push(Line::from("Bias 0.5 is uniform; 0 or 1 is deterministic."));
+        }
+        CipherChoice::LeakedBitOtp => {
+            lines.push(Line::from(
+                "m0/m1 must differ at the leaked bit for its attack.",
+            ));
+        }
+        CipherChoice::Identity | CipherChoice::OneTimePad => {}
+    }
+    if let Some(error) = config_error {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!("Invalid: {error}"),
+            Style::default().fg(Color::Red),
+        )));
+        lines.push(Line::from(Span::styled(
+            "Start disabled until the configuration is fixed.",
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )));
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .title(" Configuration ")
+                    .borders(Borders::ALL),
+            )
+            .wrap(Wrap { trim: true }),
+        area,
+    );
+}
 
+fn render_run_summary(frame: &mut Frame<'_>, form: &ExperimentForm, area: Rect) {
+    let parameter = if form.parameter.is_empty() {
+        "—"
+    } else {
+        form.parameter.as_str()
+    };
+    let lines = vec![
+        Line::from(format!("Cipher: {}", form.cipher.name())),
+        Line::from(format!("Adversary: {}", form.adversary.name())),
+        Line::from(format!("Message bytes: {}", form.message_len)),
+        Line::from(format!("{}: {}", form.cipher.parameter_label(), parameter)),
+        Line::from(format!("m0: {}", form.m0)),
+        Line::from(format!("m1: {}", form.m1)),
+        Line::from(format!("Trials: {}", form.trials)),
+        Line::from(""),
+        Line::from("Press 1 to edit after completion/cancellation."),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .title(" Run configuration ")
+                    .borders(Borders::ALL),
+            )
+            .wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
+fn render_live_estimates(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let probability = app.stats.winning_probability();
     let advantage = app.stats.advantage();
     let probability_ci = app.stats.probability_confidence_interval();
@@ -199,7 +285,7 @@ fn render_configuration(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     .borders(Borders::ALL),
             )
             .wrap(Wrap { trim: true }),
-        sections[1],
+        area,
     );
 }
 
@@ -390,85 +476,13 @@ fn render_exact(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(8), Constraint::Min(5)])
         .split(area);
-    render_exact_summary(frame, app, exact, sections[0]);
+    security::render_security_table(frame, exact, sections[0]);
     let tables = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
         .split(sections[1]);
     render_heatmap(frame, app, exact, tables[0]);
     render_distribution_comparison(frame, app, exact, tables[1]);
-}
-
-fn render_exact_summary(frame: &mut Frame<'_>, _app: &App, exact: &ExactView, area: Rect) {
-    let analysis = &exact.analysis;
-    let secrecy = match &exact.secrecy {
-        SecrecyView::Perfect { messages } => Line::from(Span::styled(
-            format!("Perfect secrecy over all {messages} messages: PASS (exhaustive)"),
-            Style::default().fg(Color::Green),
-        )),
-        SecrecyView::NotPerfect {
-            messages,
-            counterexample,
-        } => Line::from(Span::styled(
-            format!(
-                "NOT perfectly secret over {messages} messages: |P0-P1| = {:.8} at {}",
-                counterexample.difference(),
-                counterexample.ciphertext
-            ),
-            Style::default().fg(Color::Red),
-        )),
-        SecrecyView::Unavailable(error) => Line::from(Span::styled(
-            format!("Full-space check unavailable: {error}"),
-            Style::default().fg(Color::Yellow),
-        )),
-    };
-    let witness = analysis.counterexample.as_ref().or(match &exact.secrecy {
-        SecrecyView::NotPerfect { counterexample, .. } => Some(counterexample),
-        _ => None,
-    });
-    let mut lines = vec![
-        Line::from(format!(
-            "m0={}  m1={}",
-            encode_hex(&exact.pair.m0),
-            encode_hex(&exact.pair.m1)
-        )),
-        Line::from(format!(
-            "TV = {:.8} | optimal Pr[win] = (1+TV)/2 = {:.8} | optimal advantage TV/2 = {:.8}",
-            analysis.total_variation, analysis.optimal_success, analysis.optimal_advantage
-        )),
-        secrecy,
-    ];
-    if let Some(witness) = witness {
-        lines.push(Line::from(Span::styled(
-            format!(
-                "Counterexample: c={}  P[c|m0]={:.10}  P[c|m1]={:.10}",
-                witness.ciphertext, witness.p0, witness.p1
-            ),
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-        )));
-        lines.push(Line::from(format!(
-            "Witness messages: {} / {}",
-            encode_hex(&witness.m0),
-            encode_hex(&witness.m1)
-        )));
-    } else {
-        lines.push(Line::from(
-            "No counterexample: selected pair distributions are identical.",
-        ));
-    }
-    lines.push(Line::from(
-        "These are exhaustive probabilities (f64 tolerance), not empirical test results.",
-    ));
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(
-                Block::default()
-                    .title(" EXACT / EXHAUSTIVE analysis ")
-                    .borders(Borders::ALL),
-            )
-            .wrap(Wrap { trim: true }),
-        area,
-    );
 }
 
 fn render_heatmap(frame: &mut Frame<'_>, app: &App, exact: &ExactView, area: Rect) {
@@ -622,14 +636,23 @@ fn render_help(frame: &mut Frame<'_>, area: Rect) {
         Line::from("Empirical advantage = |estimated Pr[win] - 1/2|."),
         Line::from("Gray chart lines are 95% Wilson confidence bounds, not proofs."),
         Line::from(""),
-        Line::from("EXACT ANALYSIS"),
+        Line::from("CONFIGURATION EXAMPLE"),
+        Line::from("The preview fixes b=0 and uses fixed seeds with your selected messages."),
+        Line::from("It illustrates the components and never contributes to experiment statistics."),
+        Line::from(""),
+        Line::from("SECURITY TABLE AND EXACT ANALYSIS"),
         Line::from("P[c|m] = sum_k Pr[K=k] * 1[E(k,m)=c]."),
         Line::from("TV(P0,P1) = 1/2 * sum_c |P0(c)-P1(c)|."),
         Line::from("Optimal Pr[win] = (1+TV)/2; advantage = TV/2."),
         Line::from("Perfect secrecy requires identical distributions for every message pair."),
+        Line::from("All-pair and selected-pair semantic results are deliberately separate."),
+        Line::from("Message/key recovery are marked NOT MODELED until their analyses exist."),
+        Line::from("Cycling the adversary visits only choices compatible with the cipher."),
+        Line::from("An invalid configuration shows its reason and cannot be started."),
         Line::from(""),
         Line::from("KEYS"),
-        Line::from("1/2/3 pages | ↑/↓ fields | ←/→ choices or ciphertext scroll"),
+        Line::from("1 configuration | 2 experiment | 3 security | 4 help | Tab next"),
+        Line::from("↑/↓ fields | ←/→ choices or ciphertext scroll"),
         Line::from("Enter edit | s start | p pause/resume | c cancel | r same-seed repeat"),
         Line::from("x recompute exact analysis | q quit"),
         Line::from(""),
@@ -668,6 +691,8 @@ mod tests {
     #[test]
     fn empirical_view_displays_actual_stats_and_intervals() {
         let mut app = App::new();
+        app.tab = Tab::Experiment;
+        app.active_seed = Some(1);
         app.total_trials = 10;
         app.theoretical_advantage = Some(0.25);
         let mut stats = RunningStats::default();
@@ -695,17 +720,81 @@ mod tests {
         let mut app = App::new();
         app.form.seed = "1".to_owned();
         app.refresh_exact();
-        let expected = app.exact.as_ref().unwrap().analysis.optimal_advantage;
         app.tab = Tab::ExactAnalysis;
         let backend = TestBackend::new(140, 42);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, &app)).unwrap();
         let text = buffer_text(&terminal);
         assert!(text.contains("TV = 0.00000000"));
-        assert!(text.contains(&format!("optimal advantage TV/2 = {expected:.8}")));
+        assert!(text.contains("0 ADVANTAGE · pair"));
         assert!(text.contains("0.00390625"));
-        assert!(text.contains("Perfect secrecy over all 256 messages: PASS"));
-        assert!(text.contains("EXACT / EXHAUSTIVE"));
+        assert!(text.contains("Perfect secrecy"));
+        assert!(text.contains("PASS · exhaustive"));
+        assert!(text.contains("All 256 message-conditioned distributions"));
+        assert!(text.contains("Message recovery"));
+        assert!(text.contains("NOT MODELED"));
+        assert!(text.contains("SECURITY — exact/exhaustive"));
+    }
+
+    #[test]
+    fn security_table_separates_full_space_failure_from_selected_pair_security() {
+        let mut app = App::new();
+        app.form.cipher = crate::tui::CipherChoice::LeakedBitOtp;
+        app.form.parameter = "0".to_owned();
+        app.form.m0 = "00".to_owned();
+        app.form.m1 = "02".to_owned();
+        app.refresh_exact();
+        app.tab = Tab::ExactAnalysis;
+        let backend = TestBackend::new(160, 42);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("FAIL · counterexample"));
+        assert!(text.contains("FAIL · all pairs"));
+        assert!(text.contains("0 ADVANTAGE · pair"));
+        assert!(text.contains("TV = 0.00000000"));
+    }
+
+    #[test]
+    fn configuration_view_displays_deterministic_example() {
+        let app = App::new();
+        let backend = TestBackend::new(140, 42);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("CIPHER & ADVERSARY EXAMPLE"));
+        assert!(text.contains("Fixed example bit b = 0"));
+        assert!(text.contains("m0 = 00"));
+        assert!(text.contains("m1 = 01"));
+        assert!(text.contains("Fixed-seed illustration only"));
+    }
+
+    #[test]
+    fn large_cipher_preview_remains_visible_and_errors_are_not_duplicated() {
+        let mut app = App::new();
+        app.form.adversary = crate::tui::AdversaryChoice::Optimal;
+        app.form.message_len = "4".to_owned();
+        app.form.m0 = "00000000".to_owned();
+        app.form.m1 = "00000001".to_owned();
+        app.refresh_preview();
+        app.refresh_config_status();
+        let backend = TestBackend::new(160, 42);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("c  = m0 XOR k ="));
+        assert!(text.contains("No example guess from the selected adversary"));
+        assert!(text.contains("Invalid:"));
+        assert!(text.contains("Start disabled"));
+        assert_eq!(text.matches("enumeration limit exceeded").count(), 1);
+
+        app.start_current();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert_eq!(text.matches("enumeration limit exceeded").count(), 1);
+        assert!(app.last_error.is_none());
+        assert_eq!(app.status, crate::tui::RunStatus::Idle);
+        assert_eq!(app.tab, crate::tui::Tab::Configuration);
     }
 
     #[test]

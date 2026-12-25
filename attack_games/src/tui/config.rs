@@ -110,6 +110,60 @@ impl AdversaryChoice {
     fn previous(self) -> Self {
         self.next().next().next().next()
     }
+
+    fn required_cipher(self) -> Option<CipherChoice> {
+        match self {
+            Self::Random | Self::Optimal => None,
+            Self::BiasedKey => Some(CipherChoice::BiasedOneTimePad),
+            Self::RepeatingXor => Some(CipherChoice::RepeatingXor),
+            Self::LeakedBit => Some(CipherChoice::LeakedBitOtp),
+        }
+    }
+
+    fn compatible_with(self, cipher: CipherChoice) -> bool {
+        self.required_cipher()
+            .is_none_or(|required| required == cipher)
+    }
+
+    /// Next choice that is compatible with the fixed cipher.
+    ///
+    /// `Random` and `Optimal` are compatible with every cipher, so the cycle
+    /// always terminates within one full loop.
+    fn next_compatible(self, cipher: CipherChoice) -> Self {
+        let mut candidate = self.next();
+        for _ in 0..5 {
+            if candidate.compatible_with(cipher) {
+                return candidate;
+            }
+            candidate = candidate.next();
+        }
+        self
+    }
+
+    /// Previous choice that is compatible with the fixed cipher.
+    fn previous_compatible(self, cipher: CipherChoice) -> Self {
+        let mut candidate = self.previous();
+        for _ in 0..5 {
+            if candidate.compatible_with(cipher) {
+                return candidate;
+            }
+            candidate = candidate.previous();
+        }
+        self
+    }
+
+    fn validate_compatibility(self, cipher: CipherChoice) -> Result<()> {
+        if let Some(required) = self.required_cipher() {
+            if cipher != required {
+                return Err(Error::Incompatible(format!(
+                    "{} requires {}",
+                    self.name(),
+                    required.name()
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Configurable fields, in keyboard-navigation order.
@@ -119,16 +173,16 @@ pub enum Field {
     Game,
     /// Cipher selector.
     Cipher,
-    /// Fixed challenge-message length.
-    MessageLength,
-    /// Bias, repeated-key length, or leak index.
-    CipherParameter,
     /// Adversary selector.
     Adversary,
+    /// Fixed challenge-message length.
+    MessageLength,
     /// First hexadecimal message.
     Message0,
     /// Second hexadecimal message.
     Message1,
+    /// Bias, repeated-key length, or leak index.
+    CipherParameter,
     /// Number of trials.
     Trials,
     /// Optional decimal seed.
@@ -139,13 +193,13 @@ impl Field {
     fn next(self) -> Self {
         match self {
             Self::Game => Self::Cipher,
-            Self::Cipher => Self::MessageLength,
-            Self::MessageLength => Self::CipherParameter,
-            Self::CipherParameter => Self::Adversary,
-            Self::Adversary => Self::Message0,
+            Self::Cipher => Self::Adversary,
+            Self::Adversary => Self::MessageLength,
+            Self::MessageLength => Self::Message0,
             Self::Message0 => Self::Message1,
             Self::Message1 => Self::Trials,
-            Self::Trials => Self::Seed,
+            Self::Trials => Self::CipherParameter,
+            Self::CipherParameter => Self::Seed,
             Self::Seed => Self::Game,
         }
     }
@@ -154,13 +208,13 @@ impl Field {
         match self {
             Self::Game => Self::Seed,
             Self::Cipher => Self::Game,
-            Self::MessageLength => Self::Cipher,
-            Self::CipherParameter => Self::MessageLength,
-            Self::Adversary => Self::CipherParameter,
-            Self::Message0 => Self::Adversary,
+            Self::Adversary => Self::Cipher,
+            Self::MessageLength => Self::Adversary,
+            Self::Message0 => Self::MessageLength,
             Self::Message1 => Self::Message0,
             Self::Trials => Self::Message1,
-            Self::Seed => Self::Trials,
+            Self::CipherParameter => Self::Trials,
+            Self::Seed => Self::CipherParameter,
         }
     }
 
@@ -227,6 +281,10 @@ impl ExperimentForm {
     }
 
     /// Changes an enum field with left/right keys.
+    ///
+    /// Cycling the adversary only visits choices compatible with the fixed
+    /// cipher, so the cipher never changes. Cycling the cipher falls back to
+    /// random guessing when the current adversary becomes incompatible.
     pub fn cycle_selected(&mut self, forward: bool) -> bool {
         match self.selected {
             Field::Cipher => {
@@ -235,15 +293,18 @@ impl ExperimentForm {
                 } else {
                     self.cipher.previous()
                 };
+                if !self.adversary.compatible_with(self.cipher) {
+                    self.adversary = AdversaryChoice::Random;
+                }
                 self.parameter = self.cipher.default_parameter().to_owned();
                 self.reset_default_pair();
                 true
             }
             Field::Adversary => {
                 self.adversary = if forward {
-                    self.adversary.next()
+                    self.adversary.next_compatible(self.cipher)
                 } else {
-                    self.adversary.previous()
+                    self.adversary.previous_compatible(self.cipher)
                 };
                 true
             }
@@ -403,6 +464,7 @@ impl ExperimentForm {
                 CipherBundle::with_enumeration(LeakedBitOneTimePad::new(message_len, bit)?)
             }
         };
+        self.adversary.validate_compatibility(self.cipher)?;
 
         let adversary: Arc<dyn Adversary> = match self.adversary {
             AdversaryChoice::Random => Arc::new(RandomAdversary::new(pair.clone())),
@@ -493,4 +555,110 @@ fn decode_hex(input: &str, expected_len: usize) -> Result<Vec<u8>> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AdversaryChoice, CipherChoice, ExperimentForm, Field};
+
+    #[test]
+    fn incompatible_adversary_is_reported_before_parameter_parsing() {
+        for (adversary, required_cipher) in [
+            (AdversaryChoice::BiasedKey, "Biased OTP"),
+            (AdversaryChoice::RepeatingXor, "Repeating-byte XOR"),
+            (AdversaryChoice::LeakedBit, "OTP + leaked bit"),
+        ] {
+            let form = ExperimentForm {
+                adversary,
+                ..ExperimentForm::default()
+            };
+            let error = form.build().err().expect("configuration must be rejected");
+            let message = error.to_string();
+            assert!(message.contains("requires"), "{message}");
+            assert!(message.contains(required_cipher), "{message}");
+            assert!(!message.contains("must be numeric"), "{message}");
+            assert!(!message.contains("must be an integer"), "{message}");
+        }
+    }
+
+    #[test]
+    fn cipher_cycling_snaps_incompatible_adversary_to_random() {
+        let mut form = ExperimentForm {
+            cipher: CipherChoice::Identity,
+            adversary: AdversaryChoice::BiasedKey,
+            selected: Field::Cipher,
+            ..ExperimentForm::default()
+        };
+        assert!(form.cycle_selected(true));
+        assert_eq!(form.cipher, CipherChoice::OneTimePad);
+        assert_eq!(form.adversary, AdversaryChoice::Random);
+        assert_eq!(form.parameter, "");
+    }
+
+    #[test]
+    fn adversary_cycling_stays_within_compatible_choices_and_keeps_cipher() {
+        let mut form = ExperimentForm {
+            selected: Field::Adversary,
+            ..ExperimentForm::default()
+        };
+
+        // OTP: Random -> Optimal -> Random, skipping the specialized attacks.
+        assert!(form.cycle_selected(true));
+        assert_eq!(form.adversary, AdversaryChoice::Optimal);
+        assert_eq!(form.cipher, CipherChoice::OneTimePad);
+        assert!(form.cycle_selected(true));
+        assert_eq!(form.adversary, AdversaryChoice::Random);
+        assert_eq!(form.cipher, CipherChoice::OneTimePad);
+
+        // Backwards from Random reaches Optimal as well.
+        assert!(form.cycle_selected(false));
+        assert_eq!(form.adversary, AdversaryChoice::Optimal);
+        assert_eq!(form.cipher, CipherChoice::OneTimePad);
+    }
+
+    #[test]
+    fn leaked_bit_cipher_cycles_only_through_its_adversaries() {
+        let mut form = ExperimentForm {
+            cipher: CipherChoice::LeakedBitOtp,
+            parameter: "0".to_owned(),
+            selected: Field::Adversary,
+            ..ExperimentForm::default()
+        };
+
+        assert!(form.cycle_selected(true));
+        assert_eq!(form.adversary, AdversaryChoice::Optimal);
+        assert!(form.cycle_selected(true));
+        assert_eq!(form.adversary, AdversaryChoice::LeakedBit);
+        assert_eq!(form.cipher, CipherChoice::LeakedBitOtp);
+        assert!(form.cycle_selected(true));
+        assert_eq!(form.adversary, AdversaryChoice::Random);
+        assert_eq!(form.cipher, CipherChoice::LeakedBitOtp);
+    }
+
+    #[test]
+    fn field_navigation_order_matches_the_configuration_layout() {
+        let mut form = ExperimentForm::default();
+        let order = [
+            Field::Cipher,
+            Field::Adversary,
+            Field::MessageLength,
+            Field::Message0,
+            Field::Message1,
+            Field::Trials,
+            Field::CipherParameter,
+            Field::Seed,
+        ];
+        for field in order {
+            form.select_next();
+            assert_eq!(form.selected, field);
+        }
+        form.select_next();
+        assert_eq!(form.selected, Field::Game);
+        for field in order.into_iter().rev() {
+            form.select_previous();
+            assert_eq!(form.selected, field);
+        }
+        form.select_previous();
+        assert_eq!(form.selected, Field::Game);
+    }
 }
