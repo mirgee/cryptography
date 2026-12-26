@@ -23,8 +23,6 @@ pub enum Tab {
     Experiment,
     /// Security summary, exhaustive distributions, and secrecy checks.
     ExactAnalysis,
-    /// Keybindings and mathematical interpretation.
-    Help,
 }
 
 impl Tab {
@@ -34,7 +32,6 @@ impl Tab {
             Self::Configuration => "configuration",
             Self::Experiment => "experiment",
             Self::ExactAnalysis => "security & exact analysis",
-            Self::Help => "help",
         }
     }
 
@@ -42,8 +39,7 @@ impl Tab {
         match self {
             Self::Configuration => Self::Experiment,
             Self::Experiment => Self::ExactAnalysis,
-            Self::ExactAnalysis => Self::Help,
-            Self::Help => Self::Configuration,
+            Self::ExactAnalysis => Self::Configuration,
         }
     }
 }
@@ -458,7 +454,6 @@ impl App {
             KeyCode::Char('1') => self.select_tab(Tab::Configuration),
             KeyCode::Char('2') => self.select_tab(Tab::Experiment),
             KeyCode::Char('3') => self.select_tab(Tab::ExactAnalysis),
-            KeyCode::Char('4') => self.select_tab(Tab::Help),
             KeyCode::Char('s') => self.start_current(),
             KeyCode::Char('p') => {
                 if self.status == RunStatus::Paused {
@@ -607,6 +602,38 @@ mod tests {
         app.handle_key(KeyEvent::from(KeyCode::Enter));
         app.handle_key(KeyEvent::from(KeyCode::Char('3')));
         assert_eq!(app.tab, Tab::ExactAnalysis);
+    }
+
+    #[test]
+    fn arrow_keys_nudge_message_length_without_entering_edit_mode() {
+        let mut app = App::new();
+        app.form.selected = crate::tui::Field::MessageLength;
+        app.handle_key(KeyEvent::from(KeyCode::Right));
+        assert_eq!(app.form.message_len, "2");
+        assert!(app.config_error.is_none());
+        app.handle_key(KeyEvent::from(KeyCode::Left));
+        assert_eq!(app.form.message_len, "1");
+
+        // Arrows leave the typing buffer alone while a field is being edited.
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(app.form.editing);
+        app.handle_key(KeyEvent::from(KeyCode::Right));
+        assert_eq!(app.form.message_len, "1");
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(!app.form.editing);
+    }
+
+    #[test]
+    fn arrow_keys_nudge_bias_probability_by_a_tenth() {
+        let mut app = App::new();
+        app.form.cipher = crate::tui::CipherChoice::BiasedOneTimePad;
+        app.form.parameter = "0.5".to_owned();
+        app.form.selected = crate::tui::Field::CipherParameter;
+        app.handle_key(KeyEvent::from(KeyCode::Right));
+        assert_eq!(app.form.parameter, "0.6");
+        assert!(app.config_error.is_none());
+        app.handle_key(KeyEvent::from(KeyCode::Left));
+        assert_eq!(app.form.parameter, "0.5");
     }
 
     #[test]

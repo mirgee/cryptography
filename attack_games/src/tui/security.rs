@@ -1,6 +1,6 @@
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Style};
-use ratatui::widgets::{Block, Borders, Row, Table};
+use ratatui::widgets::{Block, Borders, Cell, Row, Table};
 use ratatui::Frame;
 
 use crate::analysis::PROBABILITY_EPSILON;
@@ -18,14 +18,18 @@ struct SecurityRow {
 /// Renders security claims without mixing exact analysis and empirical runs.
 pub fn render_security_table(frame: &mut Frame<'_>, exact: &ExactView, area: Rect) {
     let rows = security_rows(exact).into_iter().map(|row| {
-        Row::new(vec![row.notion, row.result, row.evidence]).style(Style::default().fg(row.color))
+        Row::new(vec![
+            Cell::from(row.notion),
+            Cell::from(row.result).style(Style::default().fg(row.color)),
+            Cell::from(row.evidence),
+        ])
     });
     frame.render_widget(
         Table::new(
             rows,
             [
-                Constraint::Length(30),
-                Constraint::Length(29),
+                Constraint::Length(34),
+                Constraint::Length(25),
                 Constraint::Min(20),
             ],
         )
@@ -35,7 +39,7 @@ pub fn render_security_table(frame: &mut Frame<'_>, exact: &ExactView, area: Rec
         )
         .block(
             Block::default()
-                .title(" SECURITY — exact/exhaustive (f64 tolerance), never empirical ")
+                .title(" SECURITY ")
                 .borders(Borders::ALL),
         ),
         area,
@@ -45,12 +49,12 @@ pub fn render_security_table(frame: &mut Frame<'_>, exact: &ExactView, area: Rec
 fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
     let (perfect_result, perfect_evidence, perfect_color) = match &exact.secrecy {
         SecrecyView::Perfect { messages } => (
-            "PASS · exhaustive".to_owned(),
+            "PASS".to_owned(),
             format!("All {messages} message-conditioned distributions are identical"),
-            Color::Green,
+            Color::LightGreen,
         ),
         SecrecyView::NotPerfect { counterexample, .. } => (
-            "FAIL · counterexample".to_owned(),
+            "FAIL".to_owned(),
             format!(
                 "m={}/{} c={}: P0={:.6}, P1={:.6}",
                 short(&encode_hex(&counterexample.m0)),
@@ -69,17 +73,17 @@ fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
     };
     let (semantic_result, semantic_evidence, semantic_color) = match &exact.secrecy {
         SecrecyView::Perfect { .. } => (
-            "PASS · all pairs".to_owned(),
+            "PASS".to_owned(),
             "Zero optimal advantage; equivalent to perfect secrecy here".to_owned(),
-            Color::Green,
+            Color::LightGreen,
         ),
         SecrecyView::NotPerfect { .. } => (
-            "FAIL · all pairs".to_owned(),
+            "FAIL".to_owned(),
             "The perfect-secrecy witness is a distinguishing message pair".to_owned(),
             Color::Red,
         ),
         SecrecyView::Unavailable(_) => (
-            "UNKNOWN · all pairs".to_owned(),
+            "UNKNOWN".to_owned(),
             "Requires a full-space result, not just the selected pair".to_owned(),
             Color::Yellow,
         ),
@@ -88,9 +92,9 @@ fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
     let analysis = &exact.analysis;
     let pair_indistinguishable = analysis.total_variation <= PROBABILITY_EPSILON;
     let pair_result = if pair_indistinguishable {
-        "0 ADVANTAGE · pair".to_owned()
+        "0 ADVANTAGE".to_owned()
     } else {
-        format!("ADV = {:.6} · pair", analysis.optimal_advantage)
+        format!("ADV = {:.6}", analysis.optimal_advantage)
     };
     let pair_evidence = format!(
         "m0={} m1={}: TV = {:.8}; optimal win = {:.8}",
@@ -118,7 +122,7 @@ fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
             result: pair_result,
             evidence: pair_evidence,
             color: if pair_indistinguishable {
-                Color::Green
+                Color::LightGreen
             } else {
                 Color::Red
             },

@@ -243,7 +243,7 @@ impl ExampleView {
                     if won { "CORRECT" } else { "INCORRECT" }
                 ),
                 Style::default()
-                    .fg(if won { Color::Green } else { Color::Red })
+                    .fg(if won { Color::LightGreen } else { Color::Red })
                     .add_modifier(Modifier::BOLD),
             )));
         } else {
