@@ -1,6 +1,6 @@
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Style};
-use ratatui::widgets::{Block, Borders, Row, Table};
+use ratatui::widgets::{Block, Borders, Cell, Row, Table};
 use ratatui::Frame;
 
 use crate::analysis::PROBABILITY_EPSILON;
@@ -18,14 +18,18 @@ struct SecurityRow {
 /// Renders security claims without mixing exact analysis and empirical runs.
 pub fn render_security_table(frame: &mut Frame<'_>, exact: &ExactView, area: Rect) {
     let rows = security_rows(exact).into_iter().map(|row| {
-        Row::new(vec![row.notion, row.result, row.evidence]).style(Style::default().fg(row.color))
+        Row::new(vec![
+            Cell::from(row.notion),
+            Cell::from(row.result).style(Style::default().fg(row.color)),
+            Cell::from(row.evidence),
+        ])
     });
     frame.render_widget(
         Table::new(
             rows,
             [
-                Constraint::Length(30),
-                Constraint::Length(29),
+                Constraint::Length(34),
+                Constraint::Length(25),
                 Constraint::Min(20),
             ],
         )
@@ -35,7 +39,7 @@ pub fn render_security_table(frame: &mut Frame<'_>, exact: &ExactView, area: Rec
         )
         .block(
             Block::default()
-                .title(" SECURITY — exact/exhaustive (f64 tolerance), never empirical ")
+                .title(" SECURITY — exhaustive ")
                 .borders(Borders::ALL),
         ),
         area,
@@ -47,7 +51,7 @@ fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
         SecrecyView::Perfect { messages } => (
             "PASS · exhaustive".to_owned(),
             format!("All {messages} message-conditioned distributions are identical"),
-            Color::Green,
+            Color::LightGreen,
         ),
         SecrecyView::NotPerfect { counterexample, .. } => (
             "FAIL · counterexample".to_owned(),
@@ -71,7 +75,7 @@ fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
         SecrecyView::Perfect { .. } => (
             "PASS · all pairs".to_owned(),
             "Zero optimal advantage; equivalent to perfect secrecy here".to_owned(),
-            Color::Green,
+            Color::LightGreen,
         ),
         SecrecyView::NotPerfect { .. } => (
             "FAIL · all pairs".to_owned(),
@@ -118,7 +122,7 @@ fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
             result: pair_result,
             evidence: pair_evidence,
             color: if pair_indistinguishable {
-                Color::Green
+                Color::LightGreen
             } else {
                 Color::Red
             },

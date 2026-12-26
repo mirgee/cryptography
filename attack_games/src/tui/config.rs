@@ -225,6 +225,12 @@ impl Field {
     }
 }
 
+/// Largest message length reachable with arrow-key nudging.
+///
+/// This matches the ceiling used when regenerating default challenge
+/// messages, so nudged lengths always leave a consistent default pair.
+const MESSAGE_LEN_NUDGE_MAX: usize = 1_024;
+
 /// Mutable terminal form. Parsing is deliberately deferred until validation.
 #[derive(Clone, Debug)]
 pub struct ExperimentForm {
@@ -280,8 +286,10 @@ impl ExperimentForm {
         self.selected = self.selected.previous();
     }
 
-    /// Changes an enum field with left/right keys.
+    /// Changes the selected field with left/right keys.
     ///
+    /// Enums cycle through their choices; the message length is nudged by one
+    /// byte and the biased-OTP key-bit probability by a tenth.
     /// Cycling the adversary only visits choices compatible with the fixed
     /// cipher, so the cipher never changes. Cycling the cipher falls back to
     /// random guessing when the current adversary becomes incompatible.
@@ -308,9 +316,56 @@ impl ExperimentForm {
                 };
                 true
             }
+            Field::MessageLength => self.nudge_message_len(forward),
+            Field::CipherParameter if self.cipher == CipherChoice::BiasedOneTimePad => {
+                self.nudge_bias(forward)
+            }
             Field::Game => false,
             _ => false,
         }
+    }
+
+    /// Increases or decreases the message length by one byte.
+    ///
+    /// The value stays within `[1, MESSAGE_LEN_NUDGE_MAX]`, and the default
+    /// challenge pair is regenerated for the new length, mirroring what
+    /// happens when a typed edit is committed. Invalid text is left alone.
+    pub fn nudge_message_len(&mut self, forward: bool) -> bool {
+        let Ok(len) = self.message_len.parse::<usize>() else {
+            return false;
+        };
+        let next = if forward {
+            len.saturating_add(1).min(MESSAGE_LEN_NUDGE_MAX)
+        } else {
+            len.saturating_sub(1).max(1)
+        };
+        if next == len {
+            return false;
+        }
+        self.message_len = next.to_string();
+        self.reset_default_pair();
+        true
+    }
+
+    /// Adjusts the biased-OTP key-bit probability by a tenth.
+    ///
+    /// Each press moves `Pr[key bit = 1]` by `0.1`, clamped to `[0, 1]`,
+    /// and the value is stored with one decimal place. Out-of-range text
+    /// is clamped into range before nudging; text that is not a number is
+    /// left alone for the user to repair by typing.
+    pub fn nudge_bias(&mut self, forward: bool) -> bool {
+        const STEP: f64 = 0.1;
+        let Ok(value) = self.parameter.parse::<f64>() else {
+            return false;
+        };
+        let value = value.clamp(0.0, 1.0);
+        let next = if forward { value + STEP } else { value - STEP };
+        let rendered = format!("{:.1}", next.clamp(0.0, 1.0));
+        if rendered == self.parameter {
+            return false;
+        }
+        self.parameter = rendered;
+        true
     }
 
     /// Whether Enter begins text editing for this field.
@@ -403,7 +458,7 @@ impl ExperimentForm {
         let Ok(len) = self.message_len.parse::<usize>() else {
             return;
         };
-        if len == 0 || len > 1_024 {
+        if len == 0 || len > MESSAGE_LEN_NUDGE_MAX {
             return;
         }
         let mut m1 = vec![0u8; len];
@@ -633,6 +688,86 @@ mod tests {
         assert!(form.cycle_selected(true));
         assert_eq!(form.adversary, AdversaryChoice::Random);
         assert_eq!(form.cipher, CipherChoice::LeakedBitOtp);
+    }
+
+    #[test]
+    fn message_length_nudging_stays_in_bounds_and_regenerates_defaults() {
+        let mut form = ExperimentForm {
+            selected: Field::MessageLength,
+            ..ExperimentForm::default()
+        };
+
+        // Right increases the length and regenerates the default pair.
+        assert!(form.cycle_selected(true));
+        assert_eq!(form.message_len, "2");
+        assert_eq!(form.m0, "0000");
+        assert_eq!(form.m1, "0001");
+
+        // Left restores the original length and pair.
+        assert!(form.cycle_selected(false));
+        assert_eq!(form.message_len, "1");
+        assert_eq!(form.m0, "00");
+        assert_eq!(form.m1, "01");
+
+        // The minimum is 1: decrementing there is a no-op.
+        assert!(!form.cycle_selected(false));
+        assert_eq!(form.message_len, "1");
+
+        // The maximum is 1_024: incrementing there is a no-op.
+        form.message_len = "1024".to_owned();
+        assert!(!form.cycle_selected(true));
+        assert_eq!(form.message_len, "1024");
+        assert!(form.cycle_selected(false));
+        assert_eq!(form.message_len, "1023");
+
+        // Invalid text is left alone for the user to repair by typing.
+        form.message_len = "abc".to_owned();
+        assert!(!form.cycle_selected(true));
+        assert_eq!(form.message_len, "abc");
+    }
+
+    #[test]
+    fn bias_nudging_moves_by_a_tenth_and_clamps() {
+        let mut form = ExperimentForm {
+            cipher: CipherChoice::BiasedOneTimePad,
+            parameter: "0.5".to_owned(),
+            selected: Field::CipherParameter,
+            ..ExperimentForm::default()
+        };
+
+        // Right adds 0.1; the value is normalized to one decimal.
+        assert!(form.cycle_selected(true));
+        assert_eq!(form.parameter, "0.6");
+        assert!(form.cycle_selected(false));
+        assert_eq!(form.parameter, "0.5");
+
+        // Both bounds clamp without changing the text.
+        form.parameter = "0.0".to_owned();
+        assert!(!form.cycle_selected(false));
+        assert_eq!(form.parameter, "0.0");
+        form.parameter = "1.0".to_owned();
+        assert!(!form.cycle_selected(true));
+        assert_eq!(form.parameter, "1.0");
+
+        // Out-of-range text is clamped into range before nudging.
+        form.parameter = "1.5".to_owned();
+        assert!(form.cycle_selected(true));
+        assert_eq!(form.parameter, "1.0");
+
+        // Non-numeric text is left alone.
+        form.parameter = "abc".to_owned();
+        assert!(!form.cycle_selected(true));
+        assert_eq!(form.parameter, "abc");
+
+        // Other ciphers' parameter fields are not nudged.
+        let mut other = ExperimentForm {
+            cipher: CipherChoice::RepeatingXor,
+            parameter: "1".to_owned(),
+            selected: Field::CipherParameter,
+            ..ExperimentForm::default()
+        };
+        assert!(!other.cycle_selected(true));
+        assert_eq!(other.parameter, "1");
     }
 
     #[test]

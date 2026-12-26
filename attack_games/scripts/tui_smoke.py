@@ -18,15 +18,20 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BINARY = ROOT / "target" / "debug" / "attack_games"
-ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+MOVE = re.compile(rb"\x1b\[(\d+);(\d+)H")
+CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+OSC = re.compile(rb"\x1b\][^\x07]*(?:\x07|\x1b\\)")
 
 
 class Smoke:
     def __init__(self) -> None:
         if not BINARY.exists():
             raise RuntimeError("binary missing; run `cargo build` first")
+        self.rows, self.cols = 45, 140
         self.master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 140, 0, 0))
+        fcntl.ioctl(
+            slave, termios.TIOCSWINSZ, struct.pack("HHHH", self.rows, self.cols, 0, 0)
+        )
         env = dict(os.environ, TERM="xterm-256color")
         self.process = subprocess.Popen(
             [str(BINARY)],
@@ -54,9 +59,65 @@ class Smoke:
             self.captured.extend(chunk)
 
     def plain(self) -> bytes:
-        return ANSI.sub(b"", bytes(self.captured))
+        """Captured bytes with ANSI stripped and skipped blanks materialized.
+
+        ratatui positions the cursor absolutely and skips unchanged blank
+        cells instead of printing spaces, so `MoveTo(row, col)` sequences are
+        expanded to spaces to reconstruct the visible text.
+        """
+        raw = bytes(self.captured)
+        out = bytearray()
+        row, col = 1, 1
+        i = 0
+        while i < len(raw):
+            move = MOVE.match(raw, i)
+            if move:
+                target_row, target_col = int(move.group(1)), int(move.group(2))
+                if target_row > row:
+                    out.extend(b"\n" * (target_row - row))
+                    row, col = target_row, 1
+                if target_row == row and target_col > col:
+                    out.extend(b" " * (target_col - col))
+                col = target_col
+                row = target_row
+                i = move.end()
+                continue
+            byte = raw[i]
+            if byte == 0x1B:
+                sequence = CSI.match(raw, i) or OSC.match(raw, i)
+                i = sequence.end() if sequence else i + 1
+                continue
+            if byte == 0x0A:
+                out.append(byte)
+                row += 1
+                col = 1
+            elif byte == 0x0D:
+                col = 1
+            elif byte < 0x80:
+                out.append(byte)
+                col += 1
+            elif byte >= 0xC2:
+                width = 1 if byte < 0xE0 else 2 if byte < 0xF0 else 3
+                out.extend(raw[i : i + 1 + width])
+                i += width
+                col += 1
+            i += 1
+        return bytes(out)
+
+    def resize(self) -> None:
+        """Nudges the pseudo-terminal size to force a complete repaint.
+
+        ratatui clears its back buffer when the terminal size changes, so the
+        next frame prints every visible cell — unchanged text included —
+        instead of only the cells that differ from the previous frame.
+        """
+        self.cols = 141 if self.cols == 140 else 140
+        fcntl.ioctl(
+            self.master, termios.TIOCSWINSZ, struct.pack("HHHH", self.rows, self.cols, 0, 0)
+        )
 
     def wait_for_all(self, *texts: str, timeout: float = 15) -> None:
+        self.captured.clear()
         deadline = time.monotonic() + timeout
         needles = [text.encode() for text in texts]
         while time.monotonic() < deadline:
@@ -69,6 +130,10 @@ class Smoke:
                 raise AssertionError(
                     f"TUI exited early with {self.process.returncode}: {output!r}"
                 )
+            # Keep forcing full repaints so text that ratatui would only
+            # partially redraw (unchanged letters are skipped) is captured
+            # completely once its surrounding state settles.
+            self.resize()
             time.sleep(0.02)
         raise AssertionError(f"timed out waiting for {texts!r}; output={self.plain()!r}")
 
@@ -142,22 +207,19 @@ def main() -> None:
         smoke.send("3")
         smoke.wait_for_all(
             "SECURITY",
-            "exact/exhaustive",
+            "exhaustive",
             "0.00000000",
             "PASS",
-            "exhaustive",
             "256",
             "NOT",
             "MODELED",
             "0.00390625",
         )
-        smoke.send("4")
-        smoke.wait_for_all("Help", "mathematics")
         smoke.send("q")
         smoke.process.wait(timeout=5)
         if smoke.process.returncode != 0:
             raise AssertionError(f"TUI returned {smoke.process.returncode}")
-        print("TUI smoke test passed: preview, compatible adversary cycling, invalid-start refusal, start/complete, pause/resume, cancel/restart, security table, help, quit")
+        print("TUI smoke test passed: preview, compatible adversary cycling, invalid-start refusal, start/complete, pause/resume, cancel/restart, security table, quit")
     finally:
         smoke.close()
 

@@ -18,9 +18,9 @@ The actual seed is always shown and retained for same-seed repetition.
 
 | Key | Action |
 | --- | --- |
-| `1`, `2`, `3`, `Tab` | Experiment, exact analysis, and help pages |
+| `1`, `2`, `3`, `Tab` | Configuration, experiment, and exact analysis pages |
 | `Up`, `Down` | Select a configuration field |
-| `Left`, `Right` | Change a cipher/adversary, or scroll exact distributions |
+| `Left`, `Right` | Cycle a cipher/adversary, nudge message bytes or key-bit bias, or scroll exact distributions |
 | `Enter` | Edit/commit a text field |
 | `Esc` | Restore a field while editing |
 | `s` | Start the configured experiment |
@@ -164,7 +164,7 @@ python3 scripts/tui_smoke.py
 ```
 
 It drives the actual binary through seeded completion, pause/resume,
-cancellation, same-seed restart, exact OTP visualization, help, and clean exit.
+cancellation, same-seed restart, exact OTP visualization, and clean exit.
 
 ## Practical limits
 

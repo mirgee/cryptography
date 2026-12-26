@@ -9,7 +9,7 @@ use ratatui::Frame;
 
 use crate::analysis::{ConfidenceInterval, RunningStats};
 
-use super::app::{App, ExactView, RunStatus, Tab};
+use super::app::{App, ExactView, Tab};
 use super::config::{CipherChoice, ExperimentForm, Field};
 use super::{preview, security};
 
@@ -36,28 +36,19 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
             .map(|seed| seed.to_string())
             .unwrap_or_else(|| "not started".to_owned())
     );
-    let title_color = match app.status {
-        RunStatus::Running => Color::Green,
-        RunStatus::Paused => Color::Yellow,
-        RunStatus::Failed => Color::Red,
-        _ => Color::Cyan,
-    };
-    let header = Paragraph::new(title)
-        .style(Style::default().fg(title_color))
-        .block(Block::default().borders(Borders::ALL));
+    let header = Paragraph::new(title).block(Block::default().borders(Borders::ALL));
     frame.render_widget(header, outer[0]);
 
     match app.tab {
         Tab::Configuration => render_configuration_screen(frame, app, outer[1]),
         Tab::Experiment => render_experiment(frame, app, outer[1]),
         Tab::ExactAnalysis => render_exact(frame, app, outer[1]),
-        Tab::Help => render_help(frame, outer[1]),
     }
 
     let footer_text = if app.form.editing {
         "Enter: commit | Esc: restore | type digits/hex | Backspace: delete"
     } else {
-        "1 config | 2 run | 3 security | 4 help | Tab next | s start | p pause | c cancel | r repeat | x exact | q quit"
+        "1 config | 2 run | 3 security | Tab next | s start | p pause | c cancel | r repeat | x exact | q quit"
     };
     let footer = Paragraph::new(footer_text)
         .alignment(Alignment::Center)
@@ -158,7 +149,7 @@ fn render_form(
             let prefix = if selected { "> " } else { "  " };
             let style = if selected && form.editing {
                 Style::default()
-                    .fg(Color::Green)
+                    .fg(Color::LightGreen)
                     .add_modifier(Modifier::BOLD)
             } else if selected {
                 Style::default()
@@ -170,7 +161,6 @@ fn render_form(
             Line::from(Span::styled(format!("{prefix}{label}: {value}"), style))
         })
         .collect::<Vec<_>>();
-    lines.push(Line::from("↑/↓ select  ←/→ change  Enter edit  s start"));
     match form.cipher {
         CipherChoice::RepeatingXor => {
             lines.push(Line::from("Use message bytes > key bytes to expose reuse."));
@@ -625,51 +615,6 @@ fn short_label(label: &str, max_chars: usize) -> String {
     }
 }
 
-fn render_help(frame: &mut Frame<'_>, area: Rect) {
-    let text = vec![
-        Line::from("SEMANTIC SECURITY — Attack Game 2.1"),
-        Line::from("1. The adversary supplies distinct equal-length m0 and m1."),
-        Line::from("2. The challenger samples a fresh secret bit b and key K."),
-        Line::from("3. The adversary sees only E(K, m_b), m0, and m1, then guesses b."),
-        Line::from("4. Trials use fresh keys and fresh per-trial adversary state."),
-        Line::from(""),
-        Line::from("Empirical advantage = |estimated Pr[win] - 1/2|."),
-        Line::from("Gray chart lines are 95% Wilson confidence bounds, not proofs."),
-        Line::from(""),
-        Line::from("CONFIGURATION EXAMPLE"),
-        Line::from("The preview fixes b=0 and uses fixed seeds with your selected messages."),
-        Line::from("It illustrates the components and never contributes to experiment statistics."),
-        Line::from(""),
-        Line::from("SECURITY TABLE AND EXACT ANALYSIS"),
-        Line::from("P[c|m] = sum_k Pr[K=k] * 1[E(k,m)=c]."),
-        Line::from("TV(P0,P1) = 1/2 * sum_c |P0(c)-P1(c)|."),
-        Line::from("Optimal Pr[win] = (1+TV)/2; advantage = TV/2."),
-        Line::from("Perfect secrecy requires identical distributions for every message pair."),
-        Line::from("All-pair and selected-pair semantic results are deliberately separate."),
-        Line::from("Message/key recovery are marked NOT MODELED until their analyses exist."),
-        Line::from("Cycling the adversary visits only choices compatible with the cipher."),
-        Line::from("An invalid configuration shows its reason and cannot be started."),
-        Line::from(""),
-        Line::from("KEYS"),
-        Line::from("1 configuration | 2 experiment | 3 security | 4 help | Tab next"),
-        Line::from("↑/↓ fields | ←/→ choices or ciphertext scroll"),
-        Line::from("Enter edit | s start | p pause/resume | c cancel | r same-seed repeat"),
-        Line::from("x recompute exact analysis | q quit"),
-        Line::from(""),
-        Line::from("Educational synthetic ciphers only — not production cryptography."),
-    ];
-    frame.render_widget(
-        Paragraph::new(text)
-            .block(
-                Block::default()
-                    .title(" Help and mathematics ")
-                    .borders(Borders::ALL),
-            )
-            .wrap(Wrap { trim: true }),
-        area,
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use ratatui::{backend::TestBackend, Terminal};
@@ -727,13 +672,14 @@ mod tests {
         let text = buffer_text(&terminal);
         assert!(text.contains("TV = 0.00000000"));
         assert!(text.contains("0 ADVANTAGE · pair"));
+        assert!(text.contains("Semantic security, selected pair"));
         assert!(text.contains("0.00390625"));
         assert!(text.contains("Perfect secrecy"));
         assert!(text.contains("PASS · exhaustive"));
         assert!(text.contains("All 256 message-conditioned distributions"));
         assert!(text.contains("Message recovery"));
         assert!(text.contains("NOT MODELED"));
-        assert!(text.contains("SECURITY — exact/exhaustive"));
+        assert!(text.contains("SECURITY — exhaustive"));
     }
 
     #[test]
