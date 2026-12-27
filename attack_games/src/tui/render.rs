@@ -79,7 +79,7 @@ fn render_experiment(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .split(area);
     let sidebar = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(11), Constraint::Min(5)])
+        .constraints([Constraint::Length(9), Constraint::Min(5)])
         .split(columns[0]);
     render_run_summary(frame, app.run_form(), sidebar[0]);
     render_live_estimates(frame, app, sidebar[1]);
@@ -206,8 +206,6 @@ fn render_run_summary(frame: &mut Frame<'_>, form: &ExperimentForm, area: Rect) 
         Line::from(format!("m0: {}", form.m0)),
         Line::from(format!("m1: {}", form.m1)),
         Line::from(format!("Trials: {}", form.trials)),
-        Line::from(""),
-        Line::from("Press 1 to edit after completion/cancellation."),
     ];
     frame.render_widget(
         Paragraph::new(lines)
@@ -250,8 +248,6 @@ fn render_live_estimates(frame: &mut Frame<'_>, app: &App, area: Rect) {
             app.theoretical_advantage
                 .map_or_else(|| "unavailable".to_owned(), |value| format!("{value:.6}"))
         )),
-        Line::from(""),
-        Line::from("EMPIRICAL estimates are not security proofs."),
     ];
     if let Some(error) = &app.last_error {
         stats.push(Line::from(Span::styled(
@@ -700,10 +696,13 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, &app)).unwrap();
         let text = buffer_text(&terminal);
-        assert!(text.contains("CIPHER & ADVERSARY EXAMPLE"));
+        assert!(text.contains("EXAMPLE"));
         assert!(text.contains("Fixed example bit b = 0"));
         assert!(text.contains("m0 = 00"));
         assert!(text.contains("m1 = 01"));
+        assert!(text.contains("fair coin"));
+        assert!(text.contains("→ guess"));
+        assert!(text.contains("Challenger encrypted m0"));
         assert!(text.contains("Fixed-seed illustration only"));
     }
 

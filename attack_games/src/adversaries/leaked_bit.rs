@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use rand::RngCore;
 
 use crate::ciphers::LeakedBitOneTimePad;
@@ -20,7 +22,11 @@ impl LeakedBitAdversary {
         Self { pair, bit_index }
     }
 
-    fn bit(message: &[u8], index: usize) -> Result<bool> {
+    /// Reads one bit of a message, least-significant bit of each byte first.
+    ///
+    /// Public so the terminal preview can display the same decision evidence
+    /// a trial computes.
+    pub fn bit(message: &[u8], index: usize) -> Result<bool> {
         if index >= message.len().saturating_mul(8) {
             return Err(Error::InvalidMessage(format!(
                 "leaked bit {index} is outside a message of {} bytes",
@@ -28,6 +34,14 @@ impl LeakedBitAdversary {
             )));
         }
         Ok((message[index / 8] >> (index % 8)) & 1 == 1)
+    }
+
+    /// The two challenge messages' values at the leaked bit position.
+    pub fn message_bits(&self, view: &ChallengeView<'_>) -> Result<(bool, bool)> {
+        Ok((
+            Self::bit(view.m0, self.bit_index)?,
+            Self::bit(view.m1, self.bit_index)?,
+        ))
     }
 }
 
@@ -46,8 +60,11 @@ impl AdversaryTrial for Trial {
             .ciphertext
             .leaked_bit
             .ok_or_else(|| Error::InvalidCiphertext("no plaintext bit was leaked".to_owned()))?;
-        let bit0 = LeakedBitAdversary::bit(view.m0, self.bit_index)?;
-        let bit1 = LeakedBitAdversary::bit(view.m1, self.bit_index)?;
+        let adversary = LeakedBitAdversary {
+            pair: self.pair.clone(),
+            bit_index: self.bit_index,
+        };
+        let (bit0, bit1) = adversary.message_bits(view)?;
         if bit0 == bit1 {
             return Err(Error::Incompatible(
                 "the two messages do not differ at the leaked bit".to_owned(),
@@ -60,6 +77,10 @@ impl AdversaryTrial for Trial {
 impl Adversary for LeakedBitAdversary {
     fn name(&self) -> &str {
         "Leaked-bit lookup"
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 
     fn fresh_trial(&self) -> Box<dyn AdversaryTrial> {

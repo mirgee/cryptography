@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use rand::RngCore;
 
 use crate::core::{Adversary, AdversaryTrial, ChallengePair, ChallengeView, CipherBundle, Result};
@@ -31,6 +33,10 @@ impl AdversaryTrial for Trial {
 impl Adversary for RandomAdversary {
     fn name(&self) -> &str {
         "Random guessing"
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 
     fn fresh_trial(&self) -> Box<dyn AdversaryTrial> {

@@ -126,6 +126,10 @@ impl Adversary for CountingAdversary {
         "counting test adversary"
     }
 
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn fresh_trial(&self) -> Box<dyn AdversaryTrial> {
         self.fresh_trials.fetch_add(1, Ordering::SeqCst);
         Box::new(CountingTrial)

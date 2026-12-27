@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use rand::RngCore;
 
 use crate::ciphers::BiasedOneTimePad;
@@ -26,7 +28,12 @@ impl BiasedKeyAdversary {
         })
     }
 
-    fn log_key_probability(&self, key: &[u8]) -> f64 {
+    /// Log probability of a candidate key under the biased independent-bit model.
+    ///
+    /// The weight is `p^ones (1-p)^zeros`; the degenerate bounds return
+    /// negative infinity for impossible keys. Public so the terminal preview
+    /// can display the same decision evidence a trial computes.
+    pub fn log_key_probability(&self, key: &[u8]) -> f64 {
         let ones = key
             .iter()
             .map(|byte| byte.count_ones() as usize)
@@ -40,28 +47,18 @@ impl BiasedKeyAdversary {
         }
         ones as f64 * self.probability_one.ln() + zeros as f64 * (1.0 - self.probability_one).ln()
     }
-}
 
-struct Trial {
-    pair: ChallengePair,
-    probability_one: f64,
-}
-
-impl AdversaryTrial for Trial {
-    fn choose_messages(&mut self, _rng: &mut dyn RngCore) -> Result<ChallengePair> {
-        Ok(self.pair.clone())
-    }
-
-    fn guess(&mut self, view: &ChallengeView<'_>, rng: &mut dyn RngCore) -> Result<bool> {
+    /// Log probabilities of the two keys implied by a challenge view.
+    ///
+    /// Derives `k0 = c XOR m0` and `k1 = c XOR m1` and returns
+    /// `(log P[k0], log P[k1])`. This is the exact decision evidence each
+    /// trial compares; the terminal preview displays the same values.
+    pub fn key_log_likelihoods(&self, view: &ChallengeView<'_>) -> Result<(f64, f64)> {
         if view.ciphertext.body.len() != view.m0.len() || view.m0.len() != view.m1.len() {
             return Err(Error::InvalidCiphertext(
                 "biased-OTP ciphertext and messages must have equal lengths".to_owned(),
             ));
         }
-        let adversary = BiasedKeyAdversary {
-            pair: self.pair.clone(),
-            probability_one: self.probability_one,
-        };
         let key0 = view
             .ciphertext
             .body
@@ -76,8 +73,29 @@ impl AdversaryTrial for Trial {
             .zip(view.m1)
             .map(|(ciphertext, message)| ciphertext ^ message)
             .collect::<Vec<_>>();
-        let log0 = adversary.log_key_probability(&key0);
-        let log1 = adversary.log_key_probability(&key1);
+        Ok((
+            self.log_key_probability(&key0),
+            self.log_key_probability(&key1),
+        ))
+    }
+}
+
+struct Trial {
+    pair: ChallengePair,
+    probability_one: f64,
+}
+
+impl AdversaryTrial for Trial {
+    fn choose_messages(&mut self, _rng: &mut dyn RngCore) -> Result<ChallengePair> {
+        Ok(self.pair.clone())
+    }
+
+    fn guess(&mut self, view: &ChallengeView<'_>, rng: &mut dyn RngCore) -> Result<bool> {
+        let adversary = BiasedKeyAdversary {
+            pair: self.pair.clone(),
+            probability_one: self.probability_one,
+        };
+        let (log0, log1) = adversary.key_log_likelihoods(view)?;
         if log0 == log1 {
             Ok(rng.next_u32() & 1 == 1)
         } else {
@@ -89,6 +107,10 @@ impl AdversaryTrial for Trial {
 impl Adversary for BiasedKeyAdversary {
     fn name(&self) -> &str {
         "Biased-key likelihood"
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 
     fn fresh_trial(&self) -> Box<dyn AdversaryTrial> {

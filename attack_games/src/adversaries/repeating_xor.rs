@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use rand::RngCore;
 
 use crate::ciphers::RepeatingByteXor;
@@ -26,7 +28,11 @@ impl RepeatingXorAdversary {
         Ok(Self { pair, key_len })
     }
 
-    fn is_possible(&self, view: &ChallengeView<'_>, message: &[u8]) -> bool {
+    /// Whether a message satisfies every repeated-key slot in the view.
+    ///
+    /// Public so the terminal preview can display the same per-candidate
+    /// decision evidence a trial computes.
+    pub fn is_possible(&self, view: &ChallengeView<'_>, message: &[u8]) -> bool {
         if view.ciphertext.body.len() != message.len() {
             return false;
         }
@@ -45,6 +51,14 @@ impl RepeatingXorAdversary {
         }
         true
     }
+
+    /// Consistency of both candidate messages with the repeated-key structure.
+    pub fn consistency(&self, view: &ChallengeView<'_>) -> (bool, bool) {
+        (
+            self.is_possible(view, view.m0),
+            self.is_possible(view, view.m1),
+        )
+    }
 }
 
 struct Trial {
@@ -62,8 +76,7 @@ impl AdversaryTrial for Trial {
             pair: self.pair.clone(),
             key_len: self.key_len,
         };
-        let possible0 = adversary.is_possible(view, view.m0);
-        let possible1 = adversary.is_possible(view, view.m1);
+        let (possible0, possible1) = adversary.consistency(view);
         match (possible0, possible1) {
             (true, false) => Ok(false),
             (false, true) => Ok(true),
@@ -78,6 +91,10 @@ impl AdversaryTrial for Trial {
 impl Adversary for RepeatingXorAdversary {
     fn name(&self) -> &str {
         "Repeating-XOR consistency"
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 
     fn fresh_trial(&self) -> Box<dyn AdversaryTrial> {

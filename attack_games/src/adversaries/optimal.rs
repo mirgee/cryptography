@@ -1,11 +1,12 @@
+use std::any::Any;
 use std::sync::Arc;
 
 use rand::RngCore;
 
 use crate::analysis::{conditional_distribution, CiphertextDistribution, PROBABILITY_EPSILON};
 use crate::core::{
-    Adversary, AdversaryTrial, ChallengePair, ChallengeView, CipherBundle, EnumerableCipher, Error,
-    Result,
+    Adversary, AdversaryTrial, ChallengePair, ChallengeView, CipherBundle, Ciphertext,
+    EnumerableCipher, Error, Result,
 };
 
 /// Bayes-optimal adversary for a small deterministic enumerable cipher.
@@ -36,6 +37,25 @@ impl OptimalLikelihoodAdversary {
             distribution1,
         })
     }
+
+    /// The two conditional probabilities of a ciphertext, `(P[c|m0], P[c|m1])`.
+    ///
+    /// This is the exact decision evidence each trial compares; the terminal
+    /// preview displays the same values.
+    pub fn likelihoods(&self, ciphertext: &Ciphertext) -> (f64, f64) {
+        pair_likelihoods(&self.distribution0, &self.distribution1, ciphertext)
+    }
+}
+
+fn pair_likelihoods(
+    distribution0: &CiphertextDistribution,
+    distribution1: &CiphertextDistribution,
+    ciphertext: &Ciphertext,
+) -> (f64, f64) {
+    (
+        distribution0.probability(ciphertext),
+        distribution1.probability(ciphertext),
+    )
 }
 
 struct Trial {
@@ -50,8 +70,7 @@ impl AdversaryTrial for Trial {
     }
 
     fn guess(&mut self, view: &ChallengeView<'_>, rng: &mut dyn RngCore) -> Result<bool> {
-        let p0 = self.distribution0.probability(view.ciphertext);
-        let p1 = self.distribution1.probability(view.ciphertext);
+        let (p0, p1) = pair_likelihoods(&self.distribution0, &self.distribution1, view.ciphertext);
         if (p0 - p1).abs() <= PROBABILITY_EPSILON {
             Ok(rng.next_u32() & 1 == 1)
         } else {
@@ -63,6 +82,10 @@ impl AdversaryTrial for Trial {
 impl Adversary for OptimalLikelihoodAdversary {
     fn name(&self) -> &str {
         "Optimal likelihood"
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 
     fn fresh_trial(&self) -> Box<dyn AdversaryTrial> {

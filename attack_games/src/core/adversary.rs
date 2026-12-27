@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use rand::RngCore;
 
 use super::{CipherBundle, Ciphertext, Error, Message, Result};
@@ -68,9 +70,13 @@ pub trait AdversaryTrial: Send {
 }
 
 /// Immutable adversary configuration and per-trial state factory.
-pub trait Adversary: Send + Sync {
+pub trait Adversary: Any + Send + Sync {
     /// A human-readable strategy name.
     fn name(&self) -> &str;
+
+    /// Supports checked downcasting so the terminal preview can display the
+    /// same decision evidence a trial computes.
+    fn as_any(&self) -> &dyn Any;
 
     /// Creates fresh state so no information is accidentally carried across trials.
     fn fresh_trial(&self) -> Box<dyn AdversaryTrial>;

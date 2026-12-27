@@ -6,13 +6,40 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::core::{ChallengePair, ChallengeView, Ciphertext, Key, Result};
+use crate::adversaries::{
+    BiasedKeyAdversary, LeakedBitAdversary, OptimalLikelihoodAdversary, RepeatingXorAdversary,
+};
+use crate::analysis::PROBABILITY_EPSILON;
+use crate::core::{Adversary, ChallengePair, ChallengeView, Ciphertext, Error, Key, Result};
 
 use super::config::{encode_hex, AdversaryChoice, CipherChoice, ExperimentForm};
 
 const EXAMPLE_BIT: bool = false;
 const EXAMPLE_CHALLENGER_SEED: u64 = 0x6174_7461_636b_0001;
 const EXAMPLE_ADVERSARY_SEED: u64 = 0x6174_7461_636b_0002;
+
+/// The quantities a strategy compares to reach its guess, for display only.
+///
+/// The values come from the same adversary methods each trial calls, so the
+/// preview can never contradict the actual decision. `None` means the
+/// evidence is omitted because the selected adversary cannot run.
+#[derive(Clone, Debug, PartialEq)]
+enum Evidence {
+    /// No evidence is used: the guess is a fair coin flip.
+    Random,
+    /// Optimal likelihood: `(P[c|m0], P[c|m1])`.
+    Likelihood { p0: f64, p1: f64 },
+    /// Biased key: `(log P[k0], log P[k1])` for the implied keys.
+    KeyLikelihood { log0: f64, log1: f64 },
+    /// Repeating XOR: which candidates satisfy the repeated-key structure.
+    Consistency { possible0: bool, possible1: bool },
+    /// Leaked bit: the leaked value and each message's bit at that position.
+    LeakedBits {
+        leaked: bool,
+        bit0: bool,
+        bit1: bool,
+    },
+}
 
 /// A deterministic, illustrative encryption and adversary decision.
 ///
@@ -27,6 +54,7 @@ pub struct ExampleView {
     key: Key,
     ciphertext: Ciphertext,
     guess: Option<bool>,
+    evidence: Option<Evidence>,
 }
 
 impl ExampleView {
@@ -50,14 +78,13 @@ impl ExampleView {
             .cipher
             .cipher()
             .encrypt(&key, pair.message(EXAMPLE_BIT))?;
-        let guess = trial.guess(
-            &ChallengeView {
-                m0: &pair.m0,
-                m1: &pair.m1,
-                ciphertext: &ciphertext,
-            },
-            &mut adversary_rng,
-        )?;
+        let view = ChallengeView {
+            m0: &pair.m0,
+            m1: &pair.m1,
+            ciphertext: &ciphertext,
+        };
+        let guess = trial.guess(&view, &mut adversary_rng)?;
+        let evidence = evidence_for(configuration.adversary.as_ref(), &view)?;
 
         Ok(Self {
             cipher: form.cipher,
@@ -67,6 +94,7 @@ impl ExampleView {
             key,
             ciphertext,
             guess: Some(guess),
+            evidence: Some(evidence),
         })
     }
 
@@ -80,6 +108,7 @@ impl ExampleView {
                 let mut example = Self::build(&fallback_form)?;
                 example.adversary = form.adversary;
                 example.guess = None;
+                example.evidence = None;
                 Ok(example)
             }
         }
@@ -233,31 +262,18 @@ impl ExampleView {
         }
 
         lines.push(Line::from(""));
-        if let Some(guess) = self.guess {
-            let won = guess == EXAMPLE_BIT;
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "Example guess: {} (bit {}) — {}",
-                    if guess { "m1" } else { "m0" },
-                    u8::from(guess),
-                    if won { "CORRECT" } else { "INCORRECT" }
-                ),
-                Style::default()
-                    .fg(if won { Color::LightGreen } else { Color::Red })
-                    .add_modifier(Modifier::BOLD),
-            )));
-        } else {
-            lines.push(Line::from(Span::styled(
-                "No example guess from the selected adversary.",
-                Style::default().fg(Color::Yellow),
-            )));
-            lines.push(Line::from(
-                "The cipher example and decision rule above remain illustrative.",
-            ));
+        match (&self.evidence, self.guess) {
+            (Some(evidence), Some(guess)) => push_decision(&mut lines, evidence, guess),
+            _ => {
+                lines.push(Line::from(Span::styled(
+                    "No example guess from the selected adversary.",
+                    Style::default().fg(Color::Yellow),
+                )));
+                lines.push(Line::from(
+                    "The cipher example and decision rule above remain illustrative.",
+                ));
+            }
         }
-        lines.push(Line::from(
-            "Fixed-seed illustration only; this is not an experiment trial.",
-        ));
         lines
     }
 
@@ -274,6 +290,119 @@ impl ExampleView {
     }
 }
 
+/// Collects the decision evidence a strategy computes for one challenge view.
+///
+/// The values come from the same adversary methods the trial calls, so the
+/// preview can never contradict the actual guess. Only the five built-in
+/// strategies are recognized; everything else falls through to the random
+/// coin, and the fallback path omits the evidence entirely.
+fn evidence_for(adversary: &dyn Adversary, view: &ChallengeView<'_>) -> Result<Evidence> {
+    if let Some(optimal) = adversary
+        .as_any()
+        .downcast_ref::<OptimalLikelihoodAdversary>()
+    {
+        let (p0, p1) = optimal.likelihoods(view.ciphertext);
+        Ok(Evidence::Likelihood { p0, p1 })
+    } else if let Some(biased) = adversary.as_any().downcast_ref::<BiasedKeyAdversary>() {
+        let (log0, log1) = biased.key_log_likelihoods(view)?;
+        Ok(Evidence::KeyLikelihood { log0, log1 })
+    } else if let Some(repeating) = adversary.as_any().downcast_ref::<RepeatingXorAdversary>() {
+        let (possible0, possible1) = repeating.consistency(view);
+        Ok(Evidence::Consistency {
+            possible0,
+            possible1,
+        })
+    } else if let Some(leaked) = adversary.as_any().downcast_ref::<LeakedBitAdversary>() {
+        let (bit0, bit1) = leaked.message_bits(view)?;
+        let leaked = view
+            .ciphertext
+            .leaked_bit
+            .ok_or_else(|| Error::InvalidCiphertext("no plaintext bit was leaked".to_owned()))?;
+        Ok(Evidence::LeakedBits { leaked, bit0, bit1 })
+    } else {
+        Ok(Evidence::Random)
+    }
+}
+
+/// Renders the decision record: the evidence, the guess, and the fixed truth.
+fn push_decision(lines: &mut Vec<Line<'static>>, evidence: &Evidence, guess: bool) {
+    match evidence {
+        Evidence::Random => {
+            lines.push(Line::from("The guess ignores c: a fair coin decides."));
+        }
+        Evidence::Likelihood { p0, p1 } => {
+            lines.push(Line::from(format!("P[c | m0] = {p0:.8}")));
+            lines.push(Line::from(format!("P[c | m1] = {p1:.8}")));
+            if (*p0 - *p1).abs() <= PROBABILITY_EPSILON {
+                lines.push(Line::from(
+                    "Equal likelihoods: nothing to exploit; the tie is broken by coin.",
+                ));
+            } else if p1 > p0 {
+                lines.push(Line::from("P[c | m1] is larger: the evidence favors m1."));
+            } else {
+                lines.push(Line::from("P[c | m0] is larger: the evidence favors m0."));
+            }
+        }
+        Evidence::KeyLikelihood { log0, log1 } => {
+            lines.push(Line::from(format!("log P[k0] = {log0:.4}")));
+            lines.push(Line::from(format!("log P[k1] = {log1:.4}")));
+            if log0 == log1 {
+                lines.push(Line::from(
+                    "Equal key probabilities: the tie is broken by coin.",
+                ));
+            } else if log1 > log0 {
+                lines.push(Line::from("k1 is more likely: the evidence favors m1."));
+            } else {
+                lines.push(Line::from("k0 is more likely: the evidence favors m0."));
+            }
+        }
+        Evidence::Consistency {
+            possible0,
+            possible1,
+        } => {
+            lines.push(Line::from(format!(
+                "m0 satisfies every repeated-key slot: {possible0}"
+            )));
+            lines.push(Line::from(format!(
+                "m1 satisfies every repeated-key slot: {possible1}"
+            )));
+            lines.push(Line::from(match (possible0, possible1) {
+                (true, false) => "Only m0 explains c.",
+                (false, true) => "Only m1 explains c.",
+                (true, true) => "Both candidates explain c: the tie is broken by coin.",
+                (false, false) => "Neither candidate explains c.",
+            }));
+        }
+        Evidence::LeakedBits { leaked, bit0, bit1 } => {
+            lines.push(Line::from(format!(
+                "leaked bit = {}, m0's bit = {}, m1's bit = {}",
+                u8::from(*leaked),
+                u8::from(*bit0),
+                u8::from(*bit1)
+            )));
+            lines.push(Line::from(if *leaked == *bit0 {
+                "The leak matches m0, not m1."
+            } else {
+                "The leak matches m1, not m0."
+            }));
+        }
+    }
+
+    lines.push(Line::from(Span::styled(
+        format!("→ guess {}", if guess { "m1" } else { "m0" }),
+        Style::default().add_modifier(Modifier::BOLD),
+    )));
+    let won = guess == EXAMPLE_BIT;
+    lines.push(Line::from(vec![
+        Span::styled("Challenger encrypted m0 — ".to_owned(), Style::default()),
+        Span::styled(
+            if won { "right" } else { "wrong" }.to_owned(),
+            Style::default().fg(if won { Color::LightGreen } else { Color::Red }),
+        ),
+        Span::styled(" for this fixed sample.".to_owned(), Style::default()),
+    ]));
+}
+
 /// Renders the current deterministic configuration example.
 ///
 /// Configuration errors are shown by the form pane instead, so this panel
@@ -285,7 +414,7 @@ pub fn render_preview(
     editing: bool,
 ) {
     let block = Block::default()
-        .title(" CIPHER & ADVERSARY EXAMPLE ")
+        .title(" EXAMPLE ")
         .borders(Borders::ALL);
     if editing {
         frame.render_widget(
@@ -332,7 +461,7 @@ fn display_bytes(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::ExampleView;
+    use super::{Evidence, ExampleView};
     use crate::tui::{AdversaryChoice, CipherChoice, ExperimentForm};
 
     #[test]
@@ -344,6 +473,8 @@ mod tests {
         assert_eq!(first.ciphertext, second.ciphertext);
         assert_eq!(first.guess, second.guess);
         assert_eq!(first.pair, form.build().unwrap().pair);
+        assert!(matches!(first.evidence, Some(Evidence::Random)));
+        assert_eq!(first.evidence, second.evidence);
     }
 
     #[test]
@@ -360,6 +491,14 @@ mod tests {
         assert_eq!(example.pair.m0, vec![0, 0]);
         assert_eq!(example.pair.m1, vec![0, 1]);
         assert_eq!(example.guess, Some(false), "the consistent candidate is m0");
+        assert_eq!(
+            example.evidence,
+            Some(Evidence::Consistency {
+                possible0: true,
+                possible1: false
+            }),
+            "m0 satisfies the repeated slot while m1 does not"
+        );
         assert_eq!(example.key.len(), 1);
         assert_eq!(
             example.ciphertext.body,
@@ -385,6 +524,120 @@ mod tests {
             assert_eq!(example.key.len(), 4);
             assert_eq!(example.ciphertext.body.len(), 4);
             assert_eq!(example.guess, None);
+            assert_eq!(example.evidence, None);
+        }
+    }
+
+    #[test]
+    fn optimal_evidence_is_the_uniform_otp_tie() {
+        let mut form = ExperimentForm::default();
+        form.adversary = AdversaryChoice::Optimal;
+        let example = ExampleView::build(&form).unwrap();
+        let (p0, p1) = match example.evidence.expect("evidence exists") {
+            Evidence::Likelihood { p0, p1 } => (p0, p1),
+            other => panic!("expected likelihood evidence, got {other:?}"),
+        };
+        // One-byte OTP: every ciphertext is equally likely under both messages.
+        assert_eq!(p0, 1.0 / 256.0);
+        assert_eq!(p1, 1.0 / 256.0);
+        assert!(
+            example.guess.is_some(),
+            "the tie is broken by the fixed coin"
+        );
+    }
+
+    #[test]
+    fn identity_evidence_fully_separates_the_messages() {
+        let mut form = ExperimentForm::default();
+        form.cipher = CipherChoice::Identity;
+        form.adversary = AdversaryChoice::Optimal;
+        let example = ExampleView::build(&form).unwrap();
+        let (p0, p1) = match example.evidence.expect("evidence exists") {
+            Evidence::Likelihood { p0, p1 } => (p0, p1),
+            other => panic!("expected likelihood evidence, got {other:?}"),
+        };
+        assert_eq!(p0, 1.0);
+        assert_eq!(p1, 0.0);
+        assert_eq!(example.guess, Some(false));
+    }
+
+    #[test]
+    fn evidence_always_agrees_with_the_trial_guess() {
+        let configurations = [
+            // Random: a coin flip with no evidence.
+            ExperimentForm::default(),
+            // Optimal on the OTP: an exact likelihood tie.
+            {
+                let mut form = ExperimentForm::default();
+                form.adversary = AdversaryChoice::Optimal;
+                form
+            },
+            // Optimal on the identity cipher: decisive likelihoods.
+            {
+                let mut form = ExperimentForm::default();
+                form.cipher = CipherChoice::Identity;
+                form.adversary = AdversaryChoice::Optimal;
+                form
+            },
+            // Biased key: the likelier implied key decides.
+            {
+                let mut form = ExperimentForm::default();
+                form.cipher = CipherChoice::BiasedOneTimePad;
+                form.adversary = AdversaryChoice::BiasedKey;
+                form.parameter = "0.8".to_owned();
+                form
+            },
+            // Repeating XOR: only one candidate satisfies the reused slot.
+            {
+                let mut form = ExperimentForm::default();
+                form.cipher = CipherChoice::RepeatingXor;
+                form.adversary = AdversaryChoice::RepeatingXor;
+                form.message_len = "2".to_owned();
+                form.parameter = "1".to_owned();
+                form.m0 = "0000".to_owned();
+                form.m1 = "0001".to_owned();
+                form
+            },
+            // Leaked bit: the leaked value identifies the message directly.
+            {
+                let mut form = ExperimentForm::default();
+                form.cipher = CipherChoice::LeakedBitOtp;
+                form.adversary = AdversaryChoice::LeakedBit;
+                form.parameter = "0".to_owned();
+                form
+            },
+        ];
+        for form in configurations {
+            let example = ExampleView::build(&form).unwrap();
+            let guess = example.guess.expect("guess exists");
+            match example.evidence.expect("evidence exists") {
+                Evidence::Random => {}
+                Evidence::Likelihood { p0, p1 } => {
+                    if p0 != p1 {
+                        assert_eq!(guess, p1 > p0, "guess must follow the larger likelihood");
+                    }
+                }
+                Evidence::KeyLikelihood { log0, log1 } => {
+                    if log0 != log1 {
+                        assert_eq!(guess, log1 > log0, "guess must follow the likelier key");
+                    }
+                }
+                Evidence::Consistency {
+                    possible0,
+                    possible1,
+                } => {
+                    if possible0 != possible1 {
+                        assert_eq!(
+                            guess, possible1,
+                            "guess must follow the consistent candidate"
+                        );
+                    }
+                }
+                Evidence::LeakedBits { leaked, bit0, bit1 } => {
+                    assert_ne!(bit0, bit1, "challenge messages must differ at the leak");
+                    assert_eq!(guess, leaked == bit1, "guess must match the leaked bit");
+                }
+            }
         }
     }
 }
