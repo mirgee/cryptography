@@ -1,15 +1,15 @@
 //! Exact finite-space calculations and empirical statistical estimators.
 
 mod exact;
-mod secrecy;
+mod security;
 mod statistics;
 
 pub use exact::{
     conditional_distribution, conditional_distribution_with_limit, total_variation,
-    CiphertextDistribution, PairAnalysis, SecrecyCounterexample, DEFAULT_KEY_LIMIT,
+    CiphertextDistribution, PairAnalysis, SecurityCounterexample, DEFAULT_KEY_LIMIT,
 };
-pub use secrecy::{
-    check_perfect_secrecy, check_perfect_secrecy_for_messages, PerfectSecrecyReport,
+pub use security::{
+    check_perfect_security, check_perfect_security_for_messages, PerfectSecurityReport,
 };
 pub use statistics::{
     advantage_confidence_interval, ConfidenceInterval, RunningStats, CONFIDENCE_LEVEL_95,

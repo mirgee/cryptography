@@ -33,7 +33,7 @@ impl CiphertextDistribution {
 
 /// A concrete violation of equal ciphertext distributions.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SecrecyCounterexample {
+pub struct SecurityCounterexample {
     /// First message.
     pub m0: Message,
     /// Second message.
@@ -46,7 +46,7 @@ pub struct SecrecyCounterexample {
     pub p1: f64,
 }
 
-impl SecrecyCounterexample {
+impl SecurityCounterexample {
     /// Absolute probability difference at this ciphertext.
     pub fn difference(&self) -> f64 {
         (self.p0 - self.p1).abs()
@@ -67,7 +67,7 @@ pub struct PairAnalysis {
     /// Optimal bit-guessing advantage `TV / 2`.
     pub optimal_advantage: f64,
     /// A witness if the distributions differ, choosing the largest discrepancy.
-    pub counterexample: Option<SecrecyCounterexample>,
+    pub counterexample: Option<SecurityCounterexample>,
 }
 
 impl PairAnalysis {
@@ -167,11 +167,11 @@ pub(crate) fn largest_counterexample(
     m1: Message,
     distribution0: &CiphertextDistribution,
     distribution1: &CiphertextDistribution,
-) -> Option<SecrecyCounterexample> {
+) -> Option<SecurityCounterexample> {
     if distribution0 == distribution1 {
         return None;
     }
-    let mut best: Option<SecrecyCounterexample> = None;
+    let mut best: Option<SecurityCounterexample> = None;
     let mut consider = |ciphertext: &Ciphertext, p0: f64, p1: f64| {
         let difference = (p0 - p1).abs();
         if difference > PROBABILITY_EPSILON
@@ -179,7 +179,7 @@ pub(crate) fn largest_counterexample(
                 .as_ref()
                 .is_none_or(|current| difference > current.difference())
         {
-            best = Some(SecrecyCounterexample {
+            best = Some(SecurityCounterexample {
                 m0: m0.clone(),
                 m1: m1.clone(),
                 ciphertext: ciphertext.clone(),

@@ -12,7 +12,7 @@ use super::{validate_plain_ciphertext, xor_with_key};
 /// An OTP whose independent key bits satisfy `Pr[K_i = 1] = p`.
 ///
 /// At `p = 1/2` this is the ordinary OTP. Every other bias makes the key
-/// distribution nonuniform and generally destroys perfect secrecy.
+/// distribution nonuniform and generally destroys perfect security.
 #[derive(Clone, Debug)]
 pub struct BiasedOneTimePad {
     message_len: usize,

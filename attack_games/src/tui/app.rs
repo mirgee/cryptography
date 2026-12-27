@@ -2,8 +2,8 @@ use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 use crate::analysis::{
-    check_perfect_secrecy, conditional_distribution, PairAnalysis, RunningStats,
-    SecrecyCounterexample,
+    check_perfect_security, conditional_distribution, PairAnalysis, RunningStats,
+    SecurityCounterexample,
 };
 use crate::core::{Ciphertext, Result};
 use crate::experiment::{ExperimentConfig, ExperimentHandle, WorkerEvent};
@@ -21,7 +21,7 @@ pub enum Tab {
     Configuration,
     /// Empirical charts for the current or previous run.
     Experiment,
-    /// Security summary, exhaustive distributions, and secrecy checks.
+    /// Security summary, exhaustive distributions, and exact checks.
     ExactAnalysis,
 }
 
@@ -31,7 +31,7 @@ impl Tab {
         match self {
             Self::Configuration => "configuration",
             Self::Experiment => "experiment",
-            Self::ExactAnalysis => "security & exact analysis",
+            Self::ExactAnalysis => "security",
         }
     }
 
@@ -80,9 +80,9 @@ impl RunStatus {
     }
 }
 
-/// Full-space perfect-secrecy result, or a documented enumeration limitation.
+/// Full-space perfect-security result, or a documented enumeration limitation.
 #[derive(Clone, Debug)]
-pub enum SecrecyView {
+pub enum SecurityView {
     /// Every distribution matched the reference distribution.
     Perfect {
         /// Number of messages checked.
@@ -93,7 +93,7 @@ pub enum SecrecyView {
         /// Number of messages in the finite space.
         messages: usize,
         /// Probability witness.
-        counterexample: SecrecyCounterexample,
+        counterexample: SecurityCounterexample,
     },
     /// The full space exceeded its limit or could not be analyzed.
     Unavailable(String),
@@ -106,8 +106,8 @@ pub struct ExactView {
     pub pair: crate::core::ChallengePair,
     /// Exhaustive pair comparison.
     pub analysis: PairAnalysis,
-    /// Full finite-space secrecy result.
-    pub secrecy: SecrecyView,
+    /// Full finite-space security result.
+    pub security: SecurityView,
 }
 
 /// Nonblocking terminal application state.
@@ -369,7 +369,7 @@ impl App {
             .unwrap_or(&self.form)
     }
 
-    /// Recomputes exhaustive pair distributions and the full-space secrecy check.
+    /// Recomputes exhaustive pair distributions and the full-space security check.
     pub fn refresh_exact(&mut self) {
         let result = (|| -> Result<ExactView> {
             let configuration = self.form.build()?;
@@ -386,23 +386,23 @@ impl App {
                 d0,
                 d1,
             );
-            let secrecy = match check_perfect_secrecy(cipher.as_ref(), FULL_MESSAGE_LIMIT) {
+            let security = match check_perfect_security(cipher.as_ref(), FULL_MESSAGE_LIMIT) {
                 Ok(report) => match report.counterexample {
-                    Some(counterexample) => SecrecyView::NotPerfect {
+                    Some(counterexample) => SecurityView::NotPerfect {
                         messages: report.messages_checked,
                         counterexample,
                     },
-                    None => SecrecyView::Perfect {
+                    None => SecurityView::Perfect {
                         messages: report.messages_checked,
                     },
                 },
-                Err(error) => SecrecyView::Unavailable(error.to_string()),
+                Err(error) => SecurityView::Unavailable(error.to_string()),
             };
             self.theoretical_advantage = Some(analysis.optimal_advantage);
             Ok(ExactView {
                 pair: configuration.pair,
                 analysis,
-                secrecy,
+                security,
             })
         })();
         match result {

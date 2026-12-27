@@ -1,5 +1,5 @@
 use attack_games::analysis::{
-    check_perfect_secrecy, check_perfect_secrecy_for_messages, conditional_distribution,
+    check_perfect_security, check_perfect_security_for_messages, conditional_distribution,
     total_variation, PairAnalysis,
 };
 use attack_games::ciphers::{
@@ -36,7 +36,7 @@ fn identity_distribution_is_a_point_mass() {
 }
 
 #[test]
-fn otp_distribution_is_uniform_and_perfectly_secret() {
+fn otp_distribution_is_uniform_and_perfectly_secure() {
     let cipher = OneTimePad::new(1);
     let distribution = conditional_distribution(&cipher, &[0x42]).unwrap();
     assert_eq!(distribution.probabilities().len(), 256);
@@ -53,9 +53,9 @@ fn otp_distribution_is_uniform_and_perfectly_secret() {
     close(analysis.optimal_advantage, 0.0);
     assert!(analysis.counterexample.is_none());
 
-    let secrecy = check_perfect_secrecy(&cipher, 256).unwrap();
-    assert!(secrecy.is_perfect());
-    assert_eq!(secrecy.messages_checked, 256);
+    let security = check_perfect_security(&cipher, 256).unwrap();
+    assert!(security.is_perfect());
+    assert_eq!(security.messages_checked, 256);
 }
 
 #[test]
@@ -76,10 +76,10 @@ fn biased_distribution_uses_actual_nonuniform_key_weights() {
     close(analysis.optimal_success, 0.75);
     close(analysis.optimal_advantage, 0.25);
     assert!(analysis.counterexample.is_some());
-    assert!(!check_perfect_secrecy(&cipher, 256).unwrap().is_perfect());
+    assert!(!check_perfect_security(&cipher, 256).unwrap().is_perfect());
 
     let unbiased = BiasedOneTimePad::new(1, 0.5).unwrap();
-    assert!(check_perfect_secrecy(&unbiased, 256).unwrap().is_perfect());
+    assert!(check_perfect_security(&unbiased, 256).unwrap().is_perfect());
 }
 
 #[test]
@@ -113,8 +113,8 @@ fn repeating_xor_distribution_and_counterexample_are_exact() {
     assert!(witness.difference() > 0.0);
 
     // The full 2-byte space is large, but this explicit nondegenerate subset is
-    // enough to disprove perfect secrecy and validate the returned witness.
-    let report = check_perfect_secrecy_for_messages(&cipher, &[vec![0, 0], vec![0, 1]]).unwrap();
+    // enough to disprove perfect security and validate the returned witness.
+    let report = check_perfect_security_for_messages(&cipher, &[vec![0, 0], vec![0, 1]]).unwrap();
     assert!(!report.is_perfect());
     let witness = report.counterexample.unwrap();
     let p0 = conditional_distribution(&cipher, &witness.m0)
@@ -140,13 +140,13 @@ fn leaked_bit_makes_challenge_distributions_distinguishable() {
         .ciphertext
         .leaked_bit
         .is_some());
-    assert!(!check_perfect_secrecy(&cipher, 256).unwrap().is_perfect());
+    assert!(!check_perfect_security(&cipher, 256).unwrap().is_perfect());
 }
 
 #[test]
 fn identity_counterexample_recomputes_correctly() {
     let cipher = IdentityCipher::new(1);
-    let report = check_perfect_secrecy(&cipher, 256).unwrap();
+    let report = check_perfect_security(&cipher, 256).unwrap();
     let witness = report.counterexample.unwrap();
     let p0 = conditional_distribution(&cipher, &witness.m0)
         .unwrap()
@@ -163,5 +163,5 @@ fn identity_counterexample_recomputes_correctly() {
 fn enumeration_limits_are_reported() {
     let cipher = OneTimePad::new(2);
     assert!(conditional_distribution(&cipher, &[0, 0]).is_err());
-    assert!(check_perfect_secrecy(&cipher, 256).is_err());
+    assert!(check_perfect_security(&cipher, 256).is_err());
 }

@@ -5,7 +5,7 @@ use ratatui::Frame;
 
 use crate::analysis::PROBABILITY_EPSILON;
 
-use super::app::{ExactView, SecrecyView};
+use super::app::{ExactView, SecurityView};
 use super::config::encode_hex;
 
 struct SecurityRow {
@@ -37,23 +37,19 @@ pub fn render_security_table(frame: &mut Frame<'_>, exact: &ExactView, area: Rec
             Row::new(vec!["Notion", "Result", "Evidence"])
                 .style(Style::default().fg(Color::Yellow)),
         )
-        .block(
-            Block::default()
-                .title(" SECURITY ")
-                .borders(Borders::ALL),
-        ),
+        .block(Block::default().title(" SECURITY ").borders(Borders::ALL)),
         area,
     );
 }
 
 fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
-    let (perfect_result, perfect_evidence, perfect_color) = match &exact.secrecy {
-        SecrecyView::Perfect { messages } => (
+    let (perfect_result, perfect_evidence, perfect_color) = match &exact.security {
+        SecurityView::Perfect { messages } => (
             "PASS".to_owned(),
             format!("All {messages} message-conditioned distributions are identical"),
             Color::LightGreen,
         ),
-        SecrecyView::NotPerfect { counterexample, .. } => (
+        SecurityView::NotPerfect { counterexample, .. } => (
             "FAIL".to_owned(),
             format!(
                 "m={}/{} c={}: P0={:.6}, P1={:.6}",
@@ -65,24 +61,24 @@ fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
             ),
             Color::Red,
         ),
-        SecrecyView::Unavailable(error) => (
+        SecurityView::Unavailable(error) => (
             "UNKNOWN · full space".to_owned(),
             error.clone(),
             Color::Yellow,
         ),
     };
-    let (semantic_result, semantic_evidence, semantic_color) = match &exact.secrecy {
-        SecrecyView::Perfect { .. } => (
+    let (semantic_result, semantic_evidence, semantic_color) = match &exact.security {
+        SecurityView::Perfect { .. } => (
             "PASS".to_owned(),
-            "Zero optimal advantage; equivalent to perfect secrecy here".to_owned(),
+            "Zero optimal advantage; equivalent to perfect security here".to_owned(),
             Color::LightGreen,
         ),
-        SecrecyView::NotPerfect { .. } => (
+        SecurityView::NotPerfect { .. } => (
             "FAIL".to_owned(),
-            "The perfect-secrecy witness is a distinguishing message pair".to_owned(),
+            "The perfect-security witness is a distinguishing message pair".to_owned(),
             Color::Red,
         ),
-        SecrecyView::Unavailable(_) => (
+        SecurityView::Unavailable(_) => (
             "UNKNOWN".to_owned(),
             "Requires a full-space result, not just the selected pair".to_owned(),
             Color::Yellow,
@@ -106,7 +102,7 @@ fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
 
     vec![
         SecurityRow {
-            notion: "Perfect secrecy".to_owned(),
+            notion: "Perfect security".to_owned(),
             result: perfect_result,
             evidence: perfect_evidence,
             color: perfect_color,

@@ -1,46 +1,46 @@
 use crate::core::{EnumerableCipher, Message, Result};
 
 use super::exact::{
-    conditional_distribution_with_limit, largest_counterexample, SecrecyCounterexample,
+    conditional_distribution_with_limit, largest_counterexample, SecurityCounterexample,
     DEFAULT_KEY_LIMIT,
 };
 
 /// Result of checking every pair in a finite fixed-length message space.
 #[derive(Clone, Debug)]
-pub struct PerfectSecrecyReport {
+pub struct PerfectSecurityReport {
     /// Number of messages whose distributions were enumerated.
     pub messages_checked: usize,
     /// `None` means all pairwise distributions were equal within numerical tolerance.
-    pub counterexample: Option<SecrecyCounterexample>,
+    pub counterexample: Option<SecurityCounterexample>,
 }
 
-impl PerfectSecrecyReport {
-    /// Whether every pair passed the perfect-secrecy condition.
+impl PerfectSecurityReport {
+    /// Whether every pair passed the perfect-security condition.
     pub fn is_perfect(&self) -> bool {
         self.counterexample.is_none()
     }
 }
 
-/// Verifies perfect secrecy over the cipher's complete finite message space.
+/// Verifies perfect security over the cipher's complete finite message space.
 ///
 /// Passing this exhaustive check proves the condition for the configured finite
 /// space (up to floating-point tolerance). An empirical game experiment does not.
-pub fn check_perfect_secrecy(
+pub fn check_perfect_security(
     cipher: &dyn EnumerableCipher,
     message_limit: usize,
-) -> Result<PerfectSecrecyReport> {
+) -> Result<PerfectSecurityReport> {
     let messages = cipher.message_space(message_limit)?;
-    check_perfect_secrecy_for_messages(cipher, &messages)
+    check_perfect_security_for_messages(cipher, &messages)
 }
 
 /// Checks every pair in an explicit finite message set.
 ///
 /// This is useful for small chosen-message experiments when the full byte-string
 /// space is too large to enumerate. A pass applies only to the supplied set.
-pub fn check_perfect_secrecy_for_messages(
+pub fn check_perfect_security_for_messages(
     cipher: &dyn EnumerableCipher,
     messages: &[Message],
-) -> Result<PerfectSecrecyReport> {
+) -> Result<PerfectSecurityReport> {
     let distributions = messages
         .iter()
         .map(|message| conditional_distribution_with_limit(cipher, message, DEFAULT_KEY_LIMIT))
@@ -58,7 +58,7 @@ pub fn check_perfect_secrecy_for_messages(
                 first_distribution,
                 distribution,
             ) {
-                return Ok(PerfectSecrecyReport {
+                return Ok(PerfectSecurityReport {
                     messages_checked: messages.len(),
                     counterexample: Some(counterexample),
                 });
@@ -66,7 +66,7 @@ pub fn check_perfect_secrecy_for_messages(
         }
     }
 
-    Ok(PerfectSecrecyReport {
+    Ok(PerfectSecurityReport {
         messages_checked: messages.len(),
         counterexample: None,
     })

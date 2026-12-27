@@ -10,7 +10,7 @@ mod preview;
 mod render;
 mod security;
 
-pub use app::{App, ExactView, RunStatus, SecrecyView, Tab};
+pub use app::{App, ExactView, RunStatus, SecurityView, Tab};
 pub use config::{AdversaryChoice, CipherChoice, ExperimentForm, Field};
 pub use render::draw;
 

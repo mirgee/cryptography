@@ -26,16 +26,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         ])
         .split(frame.area());
 
-    let title = format!(
-        " Attack Games — Chapter 2 | {} | {} | {}/{} trials | seed: {} ",
-        app.tab.label(),
-        app.status.label(),
-        app.stats.trials(),
-        app.total_trials,
-        app.active_seed
-            .map(|seed| seed.to_string())
-            .unwrap_or_else(|| "not started".to_owned())
-    );
+    let title = format!(" Attack Games — Chapter 2 | {}  ", app.tab.label());
     let header = Paragraph::new(title).block(Block::default().borders(Borders::ALL));
     frame.render_widget(header, outer[0]);
 
@@ -161,6 +152,7 @@ fn render_form(
             Line::from(Span::styled(format!("{prefix}{label}: {value}"), style))
         })
         .collect::<Vec<_>>();
+    lines.push(Line::from(""));
     match form.cipher {
         CipherChoice::RepeatingXor => {
             lines.push(Line::from("Use message bytes > key bytes to expose reuse."));
@@ -674,7 +666,7 @@ mod tests {
         assert!(text.contains("0 ADVANTAGE"));
         assert!(text.contains("Semantic security, selected pair"));
         assert!(text.contains("0.00390625"));
-        assert!(text.contains("Perfect secrecy"));
+        assert!(text.contains("Perfect security"));
         assert!(text.contains("PASS"));
         assert!(text.contains("All 256 message-conditioned distributions"));
         assert!(text.contains("Message recovery"));

@@ -85,7 +85,7 @@ tolerance. “Exact” means **exhaustive, not sampled**; arithmetic is `f64`, w
 absolute probability tolerance `1e-12` for distribution comparisons and `1e-9`
 for normalization checks.
 
-Perfect secrecy requires identical conditional distributions for every message
+Perfect security requires identical conditional distributions for every message
 pair. The checker compares each distribution with the first distribution:
 equality is transitive, so this is equivalent to checking all quadratic pairs.
 A failure includes two messages, a ciphertext, and both probabilities. An
@@ -116,12 +116,12 @@ randomly, attaining this optimum for the enumerated model.
 | OTP + leaked bit | `(K xor m, m[bit_index])` | If challenge messages differ at that bit, direct lookup always wins |
 
 All constructions satisfy `D(k,E(k,m))=m` over their supported inputs, including
-the deliberately insecure ones. Decryption correctness does not imply secrecy.
+the deliberately insecure ones. Decryption correctness does not imply security.
 
 For Shannon's key-size intuition, the full `n`-byte message space has `256^n`
 messages. The ordinary OTP has `256^n` independent keys. Repeating XOR with
 `r<n` has only `256^r` independent keys while remaining decryption-correct; over
-the full message space it cannot provide perfect secrecy. Exhaustive checks are
+the full message space it cannot provide perfect security. Exhaustive checks are
 bounded, so the framework reports when a space is too large instead of replacing
 an exact check with a statistical test.
 
@@ -133,7 +133,7 @@ The package has one library and one terminal binary:
 - `ciphers` and `adversaries`: interchangeable Chapter 2 components;
 - `games`: secret challenge orchestration;
 - `experiment`: deterministic sequential engine and nonblocking worker lifecycle;
-- `analysis`: exhaustive distributions, secrecy witnesses, TV, and statistics;
+- `analysis`: exhaustive distributions, security witnesses, TV, and statistics;
 - `tui`: form validation, application state, ratatui/crossterm rendering.
 
 `SecurityGame` exposes only trial execution and a win/loss outcome, so later
@@ -152,7 +152,7 @@ cargo test --all-features
 ```
 
 Tests include property-based decryption, exact weighted probabilities,
-normalization, perfect-secrecy passes/failures and witnesses, analytic TV and
+normalization, perfect-security passes/failures and witnesses, analytic TV and
 advantages, confidence-interval fixtures, deterministic seeds, incompatible
 components, fresh adversary state, lifecycle controls, and ratatui `TestBackend`
 rendering against known data.
@@ -169,7 +169,7 @@ cancellation, same-seed restart, exact OTP visualization, and clean exit.
 ## Practical limits
 
 - Exhaustive analysis defaults to at most 4,096 keys per distribution and 256
-  messages for a full-space secrecy check. Pair analysis may remain available
+  messages for a full-space security check. Pair analysis may remain available
   when the full message space is too large.
 - Probability arithmetic is floating point, not arbitrary-precision rational
   arithmetic. Extremely small probabilities can underflow in large models.
