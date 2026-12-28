@@ -291,7 +291,8 @@ impl ExperimentForm {
     /// Changes the selected field with left/right keys.
     ///
     /// Enums cycle through their choices; the message length is nudged by one
-    /// byte and the biased-OTP key-bit probability by a tenth.
+    /// byte, the biased-OTP key-bit probability by a tenth, and the leaked-bit
+    /// index by one bit.
     /// Cycling the adversary only visits choices compatible with the fixed
     /// cipher, so the cipher never changes. Cycling the cipher falls back to
     /// random guessing when the current adversary becomes incompatible.
@@ -321,6 +322,9 @@ impl ExperimentForm {
             Field::MessageLength => self.nudge_message_len(forward),
             Field::CipherParameter if self.cipher == CipherChoice::BiasedOneTimePad => {
                 self.nudge_bias(forward)
+            }
+            Field::CipherParameter if self.cipher == CipherChoice::LeakedBitOtp => {
+                self.nudge_bit_index(forward)
             }
             Field::Game => false,
             _ => false,
@@ -367,6 +371,39 @@ impl ExperimentForm {
             return false;
         }
         self.parameter = rendered;
+        true
+    }
+
+    /// Adjusts the leaked-bit index by one.
+    ///
+    /// Each press moves the index by one within `[0, 8 * message_len - 1]`,
+    /// and the default challenge pair is regenerated so the messages differ
+    /// exactly at the leaked bit, mirroring the message-length nudge.
+    /// Out-of-range text is clamped into range before nudging; text that is
+    /// not a number, or a message length that is not a number, is left alone.
+    pub fn nudge_bit_index(&mut self, forward: bool) -> bool {
+        let Ok(len) = self.message_len.parse::<usize>() else {
+            return false;
+        };
+        let bits = len.saturating_mul(8);
+        if bits == 0 {
+            return false;
+        }
+        let Ok(value) = self.parameter.parse::<usize>() else {
+            return false;
+        };
+        let value = value.clamp(0, bits - 1);
+        let next = if forward {
+            (value + 1).min(bits - 1)
+        } else {
+            value.saturating_sub(1)
+        };
+        let rendered = next.to_string();
+        if rendered == self.parameter {
+            return false;
+        }
+        self.parameter = rendered;
+        self.reset_default_pair();
         true
     }
 
@@ -775,6 +812,55 @@ mod tests {
         };
         assert!(!other.cycle_selected(true));
         assert_eq!(other.parameter, "1");
+    }
+
+    #[test]
+    fn bit_index_nudging_stays_in_bounds_and_regenerates_defaults() {
+        let mut form = ExperimentForm {
+            cipher: CipherChoice::LeakedBitOtp,
+            parameter: "0".to_owned(),
+            selected: Field::CipherParameter,
+            ..ExperimentForm::default()
+        };
+
+        // Right moves the index and regenerates the default pair.
+        assert!(form.cycle_selected(true));
+        assert_eq!(form.parameter, "1");
+        assert_eq!(form.m0, "00");
+        assert_eq!(form.m1, "02");
+
+        // Left restores the index and pair.
+        assert!(form.cycle_selected(false));
+        assert_eq!(form.parameter, "0");
+        assert_eq!(form.m0, "00");
+        assert_eq!(form.m1, "01");
+
+        // The minimum is 0: decrementing there is a no-op.
+        assert!(!form.cycle_selected(false));
+        assert_eq!(form.parameter, "0");
+
+        // The maximum is 8 * message_len - 1: incrementing there is a no-op.
+        form.parameter = "7".to_owned();
+        assert!(!form.cycle_selected(true));
+        assert_eq!(form.parameter, "7");
+        assert!(form.cycle_selected(false));
+        assert_eq!(form.parameter, "6");
+
+        // Out-of-range text is clamped into range before nudging.
+        form.parameter = "99".to_owned();
+        assert!(form.cycle_selected(true));
+        assert_eq!(form.parameter, "7");
+
+        // Non-numeric text is left alone.
+        form.parameter = "abc".to_owned();
+        assert!(!form.cycle_selected(true));
+        assert_eq!(form.parameter, "abc");
+
+        // A non-numeric message length also leaves the index alone.
+        form.message_len = "abc".to_owned();
+        form.parameter = "1".to_owned();
+        assert!(!form.cycle_selected(true));
+        assert_eq!(form.parameter, "1");
     }
 
     #[test]

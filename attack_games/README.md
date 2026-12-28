@@ -20,7 +20,7 @@ The actual seed is always shown and retained for same-seed repetition.
 | --- | --- |
 | `1`, `2`, `3`, `Tab` | Configuration, experiment, and exact analysis pages |
 | `Up`, `Down` | Select a configuration field |
-| `Left`, `Right` | Cycle a cipher/adversary, nudge message bytes or key-bit bias, or scroll exact distributions |
+| `Left`, `Right` | Cycle a cipher/adversary, nudge message bytes, key-bit bias, or leaked-bit index, or scroll exact distributions |
 | `Enter` | Edit/commit a text field |
 | `Esc` | Restore a field while editing |
 | `s` | Start the configured experiment |
