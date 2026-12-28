@@ -5,7 +5,11 @@ use crate::core::{Ciphertext, EnumerableCipher, Error, Message, Result};
 use super::statistics::PROBABILITY_EPSILON;
 
 /// Default maximum number of keys enumerated for one conditional distribution.
-pub const DEFAULT_KEY_LIMIT: usize = 4_096;
+///
+/// `256^2 = 65_536` keys fit comfortably, so two-byte message spaces still use
+/// the enumerated path with its full heatmap and side-by-side tables. Larger
+/// spaces fall back to the ciphers' analytic models.
+pub const DEFAULT_KEY_LIMIT: usize = 65_536;
 const DISTRIBUTION_SUM_TOLERANCE: f64 = 1e-9;
 
 /// The conditional distribution `P_m(c) = Pr[E(K,m) = c]`.

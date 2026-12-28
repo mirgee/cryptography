@@ -4,6 +4,7 @@ use std::sync::Arc;
 use rand::RngCore;
 
 use super::types::{enumerate_byte_strings, Ciphertext, Key, Message, Result};
+use super::DistributionModel;
 
 /// A deterministic encryption scheme with a possibly randomized key generator.
 ///
@@ -53,6 +54,17 @@ pub trait EnumerableCipher: Cipher {
     /// Enumerates `{0,1}^{8n}`, where `n` is [`Self::enumerable_message_len`].
     fn message_space(&self, limit: usize) -> Result<Vec<Message>> {
         enumerate_byte_strings(self.enumerable_message_len(), limit)
+    }
+
+    /// Compact exact model of the conditional ciphertext distributions, if
+    /// one exists.
+    ///
+    /// Structured ciphers return a [`DistributionModel`] supporting exact
+    /// point evaluation, pairwise comparison, and whole-space security
+    /// certificates for message spaces far beyond enumeration. The default
+    /// is `None`; then exhaustive enumeration is the only exact path.
+    fn analytic_model(&self) -> Option<DistributionModel> {
+        None
     }
 }
 

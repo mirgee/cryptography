@@ -171,7 +171,7 @@ def main() -> None:
         # Seed field: Game -> Cipher -> Adversary -> length -> m0 -> m1 -> trials -> parameter -> seed.
         smoke.send("\r123\r")
         smoke.send("s")
-        smoke.wait_for_all("1000/1000 trials", "seed: 123")
+        smoke.wait_for_all("Completed: 1000", "Trials: 1000")
 
         # Increase trials so pause/resume can be observed deterministically.
         smoke.send("1")
@@ -184,9 +184,9 @@ def main() -> None:
         smoke.send("s")
         # Still able to return to the configuration screen: the run was refused.
         smoke.send("3")
-        smoke.wait_for("EXACT")
+        smoke.wait_for("EXHAUSTIVE")
         smoke.send("1")
-        smoke.wait_for_all("CIPHER", "ADVERSARY")
+        smoke.wait_for_all("configuration", "> Trials: 0")
         smoke.send("\r")
         smoke.send("\x7f")
         smoke.send("1000000\r")
@@ -207,10 +207,10 @@ def main() -> None:
         smoke.send("3")
         smoke.wait_for_all(
             "SECURITY",
-            "exhaustive",
-            "0.00000000",
             "PASS",
-            "256",
+            "uniform key",
+            "0.00000000",
+            "0 ADVANTAGE",
             "NOT",
             "MODELED",
             "0.00390625",

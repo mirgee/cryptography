@@ -161,7 +161,11 @@ fn identity_counterexample_recomputes_correctly() {
 
 #[test]
 fn enumeration_limits_are_reported() {
-    let cipher = OneTimePad::new(2);
-    assert!(conditional_distribution(&cipher, &[0, 0]).is_err());
+    // 256^2 = 65_536 fits the default key limit; 256^3 does not.
+    let two = OneTimePad::new(2);
+    assert!(conditional_distribution(&two, &[0, 0]).is_ok());
+
+    let cipher = OneTimePad::new(3);
+    assert!(conditional_distribution(&cipher, &[0, 0, 0]).is_err());
     assert!(check_perfect_security(&cipher, 256).is_err());
 }

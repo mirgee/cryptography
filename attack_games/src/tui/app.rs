@@ -2,10 +2,10 @@ use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 use crate::analysis::{
-    check_perfect_security, conditional_distribution, PairAnalysis, RunningStats,
-    SecurityCounterexample,
+    check_perfect_security, conditional_distribution, pair_report, security_certificate,
+    AnalyticPairReport, PairAnalysis, RunningStats, SecurityCertificate, SecurityCounterexample,
 };
-use crate::core::{Ciphertext, Result};
+use crate::core::{Ciphertext, DistributionModel, Result};
 use crate::experiment::{ExperimentConfig, ExperimentHandle, WorkerEvent};
 use crate::games::SemanticSecurityGame;
 
@@ -83,12 +83,12 @@ impl RunStatus {
 /// Full-space perfect-security result, or a documented enumeration limitation.
 #[derive(Clone, Debug)]
 pub enum SecurityView {
-    /// Every distribution matched the reference distribution.
+    /// Every enumerated distribution matched the reference distribution.
     Perfect {
         /// Number of messages checked.
         messages: usize,
     },
-    /// A concrete full-space counterexample.
+    /// A concrete full-space counterexample from enumeration.
     NotPerfect {
         /// Number of messages in the finite space.
         messages: usize,
@@ -97,6 +97,42 @@ pub enum SecurityView {
     },
     /// The full space exceeded its limit or could not be analyzed.
     Unavailable(String),
+    /// Analytic proof covering the entire message space, without enumeration.
+    ProvenPerfect {
+        /// The structural argument.
+        reason: String,
+    },
+    /// Analytic counterexample over the entire message space.
+    ProvenInsecure {
+        /// Probability witness.
+        counterexample: SecurityCounterexample,
+        /// Why the construction cannot hide its messages.
+        reason: String,
+    },
+}
+
+/// Exact pair analysis in either representation.
+#[derive(Clone, Debug)]
+pub enum ExactPair {
+    /// Exhaustively enumerated conditional distributions.
+    Enumerated(PairAnalysis),
+    /// A compact analytic model evaluated in closed form.
+    Analytic {
+        /// Structural description of the conditional distributions.
+        model: DistributionModel,
+        /// Pairwise total variation, advantage, and witness.
+        report: AnalyticPairReport,
+    },
+}
+
+impl ExactPair {
+    /// Optimal bit-guessing advantage for the selected challenge pair.
+    fn optimal_advantage(&self) -> f64 {
+        match self {
+            Self::Enumerated(analysis) => analysis.optimal_advantage,
+            Self::Analytic { report, .. } => report.optimal_advantage,
+        }
+    }
 }
 
 /// All data required by the exact-analysis terminal page.
@@ -104,8 +140,8 @@ pub enum SecurityView {
 pub struct ExactView {
     /// Public challenge messages.
     pub pair: crate::core::ChallengePair,
-    /// Exhaustive pair comparison.
-    pub analysis: PairAnalysis,
+    /// Exact pair comparison.
+    pub analysis: ExactPair,
     /// Full finite-space security result.
     pub security: SecurityView,
 }
@@ -206,17 +242,27 @@ impl App {
         let result = (|| -> Result<(SemanticSecurityGame, ExperimentConfig, Option<f64>)> {
             let configuration = form.build()?;
             let theoretical = configuration.cipher.enumerable().and_then(|cipher| {
-                let d0 = conditional_distribution(cipher.as_ref(), &configuration.pair.m0).ok()?;
-                let d1 = conditional_distribution(cipher.as_ref(), &configuration.pair.m1).ok()?;
-                Some(
-                    PairAnalysis::new(
-                        configuration.pair.m0.clone(),
-                        configuration.pair.m1.clone(),
-                        d0,
-                        d1,
+                let enumerated = (|| -> Option<f64> {
+                    let d0 =
+                        conditional_distribution(cipher.as_ref(), &configuration.pair.m0).ok()?;
+                    let d1 =
+                        conditional_distribution(cipher.as_ref(), &configuration.pair.m1).ok()?;
+                    Some(
+                        PairAnalysis::new(
+                            configuration.pair.m0.clone(),
+                            configuration.pair.m1.clone(),
+                            d0,
+                            d1,
+                        )
+                        .optimal_advantage,
                     )
-                    .optimal_advantage,
-                )
+                })();
+                enumerated.or_else(|| {
+                    cipher.analytic_model().map(|model| {
+                        pair_report(&model, &configuration.pair.m0, &configuration.pair.m1)
+                            .optimal_advantage
+                    })
+                })
             });
             let game = SemanticSecurityGame::new(configuration.cipher, configuration.adversary)?;
             Ok((
@@ -369,7 +415,13 @@ impl App {
             .unwrap_or(&self.form)
     }
 
-    /// Recomputes exhaustive pair distributions and the full-space security check.
+    /// Recomputes exact pair distributions and the full-space security check.
+    ///
+    /// Pair analysis prefers exhaustive enumeration while the key space fits
+    /// the configured limit, and falls back to the cipher's analytic model for
+    /// larger spaces. The whole-space security verdict uses the analytic
+    /// certificate whenever a model exists, since it covers the entire
+    /// `256^n` message space instead of a small enumerated prefix.
     pub fn refresh_exact(&mut self) {
         let result = (|| -> Result<ExactView> {
             let configuration = self.form.build()?;
@@ -378,27 +430,49 @@ impl App {
                     "this cipher has no enumerable exact-analysis capability".to_owned(),
                 )
             })?;
-            let d0 = conditional_distribution(cipher.as_ref(), &configuration.pair.m0)?;
-            let d1 = conditional_distribution(cipher.as_ref(), &configuration.pair.m1)?;
-            let analysis = PairAnalysis::new(
-                configuration.pair.m0.clone(),
-                configuration.pair.m1.clone(),
-                d0,
-                d1,
-            );
-            let security = match check_perfect_security(cipher.as_ref(), FULL_MESSAGE_LIMIT) {
-                Ok(report) => match report.counterexample {
-                    Some(counterexample) => SecurityView::NotPerfect {
-                        messages: report.messages_checked,
-                        counterexample,
+            let model = cipher.analytic_model();
+            let pair = configuration.pair.clone();
+            let analysis = match (|| -> Result<PairAnalysis> {
+                let d0 = conditional_distribution(cipher.as_ref(), &pair.m0)?;
+                let d1 = conditional_distribution(cipher.as_ref(), &pair.m1)?;
+                Ok(PairAnalysis::new(pair.m0.clone(), pair.m1.clone(), d0, d1))
+            })() {
+                Ok(pair_analysis) => ExactPair::Enumerated(pair_analysis),
+                Err(error) => match &model {
+                    Some(model) => ExactPair::Analytic {
+                        report: pair_report(model, &pair.m0, &pair.m1),
+                        model: model.clone(),
                     },
-                    None => SecurityView::Perfect {
-                        messages: report.messages_checked,
+                    None => return Err(error),
+                },
+            };
+            let security = match &model {
+                Some(model) => match security_certificate(model) {
+                    SecurityCertificate::Perfect { reason } => {
+                        SecurityView::ProvenPerfect { reason }
+                    }
+                    SecurityCertificate::Insecure {
+                        counterexample,
+                        reason,
+                    } => SecurityView::ProvenInsecure {
+                        counterexample,
+                        reason,
                     },
                 },
-                Err(error) => SecurityView::Unavailable(error.to_string()),
+                None => match check_perfect_security(cipher.as_ref(), FULL_MESSAGE_LIMIT) {
+                    Ok(report) => match report.counterexample {
+                        Some(counterexample) => SecurityView::NotPerfect {
+                            messages: report.messages_checked,
+                            counterexample,
+                        },
+                        None => SecurityView::Perfect {
+                            messages: report.messages_checked,
+                        },
+                    },
+                    Err(error) => SecurityView::Unavailable(error.to_string()),
+                },
             };
-            self.theoretical_advantage = Some(analysis.optimal_advantage);
+            self.theoretical_advantage = Some(analysis.optimal_advantage());
             Ok(ExactView {
                 pair: configuration.pair,
                 analysis,
@@ -467,7 +541,12 @@ impl App {
             KeyCode::Char('x') => self.refresh_exact(),
             KeyCode::Up if self.tab == Tab::Configuration => self.form.select_previous(),
             KeyCode::Down if self.tab == Tab::Configuration => self.form.select_next(),
-            KeyCode::Left | KeyCode::Right if self.tab == Tab::ExactAnalysis => {
+            KeyCode::Left | KeyCode::Right
+                if self.tab == Tab::ExactAnalysis
+                    && self.exact.as_ref().is_some_and(|exact| {
+                        matches!(exact.analysis, ExactPair::Enumerated(_))
+                    }) =>
+            {
                 if key.code == KeyCode::Left {
                     self.distribution_offset = self.distribution_offset.saturating_sub(1);
                 } else {
@@ -511,19 +590,23 @@ impl App {
         }
     }
 
-    /// Ciphertext ordering shared by both exact visualizations.
+    /// Ciphertext ordering shared by the enumerated exact visualizations.
+    ///
+    /// Analytic views have no enumerable support, so this is empty for them.
     pub fn visible_ciphertexts(&self) -> Vec<Ciphertext> {
         let Some(exact) = &self.exact else {
             return Vec::new();
         };
-        let mut ciphertexts = exact
-            .analysis
+        let ExactPair::Enumerated(analysis) = &exact.analysis else {
+            return Vec::new();
+        };
+        let mut ciphertexts = analysis
             .distribution0
             .probabilities()
             .keys()
             .cloned()
             .collect::<Vec<_>>();
-        ciphertexts.extend(exact.analysis.distribution1.probabilities().keys().cloned());
+        ciphertexts.extend(analysis.distribution1.probabilities().keys().cloned());
         ciphertexts.sort();
         ciphertexts.dedup();
         ciphertexts

@@ -105,6 +105,28 @@ The last expression uses this project's requested advantage convention
 the message with greater conditional ciphertext probability and breaks ties
 randomly, attaining this optimum for the enumerated model.
 
+### Analytic models for large message spaces
+
+Enumeration is exponential in the message length, so beyond two bytes the
+exact analysis switches to compact analytic models. Each built-in cipher
+exposes the structure of `P[c|m]` directly through `DistributionModel`:
+
+| Model        | Ciphers                                                       | `P[c\|m]`                                            |
+| ------------ | ------------------------------------------------------------- | ---------------------------------------------------- |
+| `PointMass`  | Identity                                                      | `1` when `c = m`, else `0`                           |
+| `Uniform`    | OTP; biased OTP at `p = 1/2`; repeating XOR with `r >= n`     | `2^(-8n)` for every ciphertext                       |
+| `ProductBits`| Biased OTP                                                    | independent bits; `Ber(p)` or `Ber(1-p)` per message bit |
+| `RepeatedKey`| Repeating XOR, `r < n`                                        | `2^(-8r)` on the period-`r` coset of `m`, else `0`   |
+| `LeakedBit`  | Leaked-bit OTP                                                | `2^(-8n)` when the leaked bit matches `m`, else `0`  |
+
+These support exact point evaluation (`P[c|m]` in linear time), closed-form
+pairwise total variation and a largest-discrepancy witness, and a whole-space
+security certificate covering all `256^n` messages rather than an enumerated
+prefix. The enumerated path remains the fallback for unstructured ciphers and
+is used as the test oracle: the tests assert bit-for-bit agreement between the
+analytic models and exhaustive enumeration for every one-byte message pair and
+representative two-byte pairs.
+
 ### Constructions and known attacks
 
 | Cipher | Implementation | Security observation |
@@ -122,8 +144,9 @@ For Shannon's key-size intuition, the full `n`-byte message space has `256^n`
 messages. The ordinary OTP has `256^n` independent keys. Repeating XOR with
 `r<n` has only `256^r` independent keys while remaining decryption-correct; over
 the full message space it cannot provide perfect security. Exhaustive checks are
-bounded, so the framework reports when a space is too large instead of replacing
-an exact check with a statistical test.
+bounded, so larger spaces switch to the analytic models instead of replacing an
+exact check with a statistical test; only a cipher with neither capability
+reports the space as unanalyzable.
 
 ## Architecture
 
@@ -133,7 +156,7 @@ The package has one library and one terminal binary:
 - `ciphers` and `adversaries`: interchangeable Chapter 2 components;
 - `games`: secret challenge orchestration;
 - `experiment`: deterministic sequential engine and nonblocking worker lifecycle;
-- `analysis`: exhaustive distributions, security witnesses, TV, and statistics;
+- `analysis`: exhaustive distributions, analytic models, security witnesses, TV, and statistics;
 - `tui`: form validation, application state, ratatui/crossterm rendering.
 
 `SecurityGame` exposes only trial execution and a win/loss outcome, so later
@@ -168,12 +191,16 @@ cancellation, same-seed restart, exact OTP visualization, and clean exit.
 
 ## Practical limits
 
-- Exhaustive analysis defaults to at most 4,096 keys per distribution and 256
-  messages for a full-space security check. Pair analysis may remain available
-  when the full message space is too large.
+- Exhaustive enumeration defaults to at most 65,536 keys (`256^2`) per
+  distribution and 256 messages for an enumerated full-space security check.
+  Larger message spaces use the analytic models above, which are exact for
+  every message length; a 128-byte cap on the configuration form keeps
+  terminal displays and `f64` probabilities manageable.
 - Probability arithmetic is floating point, not arbitrary-precision rational
-  arithmetic. Extremely small probabilities can underflow in large models.
-- Only deterministic encryption is modeled by exhaustive analysis.
+  arithmetic. Uniform-family probabilities are exact powers of two; the
+  independent-bit products are evaluated in log space. Extremely small
+  probabilities can still underflow for ciphers without a structured model.
+- Only deterministic encryption is modeled by exact analysis.
 - Progress is throttled to at most roughly 1,000 chart snapshots per run; final
   statistics always include every completed trial. The sequential `run_all`
   helper retains all records, while the TUI worker retains only chart snapshots.

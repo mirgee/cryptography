@@ -225,11 +225,13 @@ impl Field {
     }
 }
 
-/// Largest message length reachable with arrow-key nudging.
+/// Largest permitted message length in bytes.
 ///
-/// This matches the ceiling used when regenerating default challenge
-/// messages, so nudged lengths always leave a consistent default pair.
-const MESSAGE_LEN_NUDGE_MAX: usize = 1_024;
+/// Analytic models handle any length, but very long messages make terminal
+/// displays unwieldy and push exact probabilities below the `f64` range.
+/// This ceiling applies to typed values and to arrow-key nudging, so nudged
+/// lengths always leave a consistent default pair.
+const MAX_MESSAGE_LEN: usize = 128;
 
 /// Mutable terminal form. Parsing is deliberately deferred until validation.
 #[derive(Clone, Debug)]
@@ -327,7 +329,7 @@ impl ExperimentForm {
 
     /// Increases or decreases the message length by one byte.
     ///
-    /// The value stays within `[1, MESSAGE_LEN_NUDGE_MAX]`, and the default
+    /// The value stays within `[1, MAX_MESSAGE_LEN]`, and the default
     /// challenge pair is regenerated for the new length, mirroring what
     /// happens when a typed edit is committed. Invalid text is left alone.
     pub fn nudge_message_len(&mut self, forward: bool) -> bool {
@@ -335,7 +337,7 @@ impl ExperimentForm {
             return false;
         };
         let next = if forward {
-            len.saturating_add(1).min(MESSAGE_LEN_NUDGE_MAX)
+            len.saturating_add(1).min(MAX_MESSAGE_LEN)
         } else {
             len.saturating_sub(1).max(1)
         };
@@ -458,7 +460,7 @@ impl ExperimentForm {
         let Ok(len) = self.message_len.parse::<usize>() else {
             return;
         };
-        if len == 0 || len > MESSAGE_LEN_NUDGE_MAX {
+        if len == 0 || len > MAX_MESSAGE_LEN {
             return;
         }
         let mut m1 = vec![0u8; len];
@@ -488,6 +490,11 @@ impl ExperimentForm {
             return Err(Error::InvalidParameter(
                 "terminal challenge messages must be nonempty".to_owned(),
             ));
+        }
+        if message_len > MAX_MESSAGE_LEN {
+            return Err(Error::InvalidParameter(format!(
+                "message length {message_len} exceeds the {MAX_MESSAGE_LEN}-byte limit"
+            )));
         }
         let pair = ChallengePair::new(
             decode_hex(&self.m0, message_len)?,
@@ -713,12 +720,12 @@ mod tests {
         assert!(!form.cycle_selected(false));
         assert_eq!(form.message_len, "1");
 
-        // The maximum is 1_024: incrementing there is a no-op.
-        form.message_len = "1024".to_owned();
+        // The maximum is MAX_MESSAGE_LEN (128): incrementing there is a no-op.
+        form.message_len = "128".to_owned();
         assert!(!form.cycle_selected(true));
-        assert_eq!(form.message_len, "1024");
+        assert_eq!(form.message_len, "128");
         assert!(form.cycle_selected(false));
-        assert_eq!(form.message_len, "1023");
+        assert_eq!(form.message_len, "127");
 
         // Invalid text is left alone for the user to repair by typing.
         form.message_len = "abc".to_owned();

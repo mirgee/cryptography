@@ -331,8 +331,14 @@ fn push_decision(lines: &mut Vec<Line<'static>>, evidence: &Evidence, guess: boo
             lines.push(Line::from("The guess ignores c: a fair coin decides."));
         }
         Evidence::Likelihood { p0, p1 } => {
-            lines.push(Line::from(format!("P[c | m0] = {p0:.8}")));
-            lines.push(Line::from(format!("P[c | m1] = {p1:.8}")));
+            lines.push(Line::from(format!(
+                "P[c | m0] = {}",
+                super::security::format_probability(*p0)
+            )));
+            lines.push(Line::from(format!(
+                "P[c | m1] = {}",
+                super::security::format_probability(*p1)
+            )));
             if (*p0 - *p1).abs() <= PROBABILITY_EPSILON {
                 lines.push(Line::from(
                     "Equal likelihoods: nothing to exploit; the tie is broken by coin.",
@@ -413,9 +419,7 @@ pub fn render_preview(
     example: Option<&ExampleView>,
     editing: bool,
 ) {
-    let block = Block::default()
-        .title(" EXAMPLE ")
-        .borders(Borders::ALL);
+    let block = Block::default().title(" EXAMPLE ").borders(Borders::ALL);
     if editing {
         frame.render_widget(
             Paragraph::new("Commit or restore the active edit to update the example.")
@@ -509,7 +513,6 @@ mod tests {
     #[test]
     fn four_byte_cipher_preview_survives_unavailable_adversaries() {
         for adversary in [
-            AdversaryChoice::Optimal,
             AdversaryChoice::BiasedKey,
             AdversaryChoice::RepeatingXor,
             AdversaryChoice::LeakedBit,
@@ -526,6 +529,26 @@ mod tests {
             assert_eq!(example.guess, None);
             assert_eq!(example.evidence, None);
         }
+    }
+
+    #[test]
+    fn four_byte_optimal_likelihood_preview_uses_the_analytic_model() {
+        let mut form = ExperimentForm::default();
+        form.adversary = AdversaryChoice::Optimal;
+        form.message_len = "4".to_owned();
+        form.m0 = "00000000".to_owned();
+        form.m1 = "00000001".to_owned();
+        let example = ExampleView::build(&form).unwrap();
+        assert_eq!(example.pair.m0.len(), 4);
+        assert!(example.guess.is_some());
+        let (p0, p1) = match example.evidence.expect("evidence exists") {
+            Evidence::Likelihood { p0, p1 } => (p0, p1),
+            other => panic!("expected likelihood evidence, got {other:?}"),
+        };
+        // A four-byte OTP gives 2^-32 under both messages: an exact power of
+        // two, and a tie the fixed coin breaks.
+        assert_eq!(p0, 0.5f64.powi(32));
+        assert_eq!(p1, 0.5f64.powi(32));
     }
 
     #[test]

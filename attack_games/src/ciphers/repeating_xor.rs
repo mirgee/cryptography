@@ -3,8 +3,8 @@ use std::any::Any;
 use rand::RngCore;
 
 use crate::core::{
-    checked_space_size, Cipher, Ciphertext, EnumerableCipher, Error, Key, Message, Result,
-    WeightedKey,
+    checked_space_size, Cipher, Ciphertext, DistributionModel, EnumerableCipher, Error, Key,
+    Message, Result, WeightedKey,
 };
 
 use super::{uniform_key, validate_plain_ciphertext, xor_repeating};
@@ -99,5 +99,12 @@ impl EnumerableCipher for RepeatingByteXor {
             .into_iter()
             .map(|key| WeightedKey { key, probability })
             .collect())
+    }
+
+    fn analytic_model(&self) -> Option<DistributionModel> {
+        Some(DistributionModel::RepeatedKey {
+            byte_len: self.message_len,
+            key_len: self.key_len,
+        })
     }
 }

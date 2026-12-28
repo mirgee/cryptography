@@ -164,12 +164,13 @@ fn empirical_games_do_not_require_finite_enumeration() {
     );
     assert_eq!(report.stats.trials(), 8);
 
-    // Two bytes exceed the default exhaustive OTP key limit, but sampling and
-    // encryption remain fully supported when no exact analysis is requested.
-    let large = CipherBundle::with_enumeration(OneTimePad::new(2));
+    // Three bytes exceed the default exhaustive OTP key limit, but sampling
+    // and encryption remain fully supported when no exact analysis is
+    // requested.
+    let large = CipherBundle::with_enumeration(OneTimePad::new(3));
     let report = run(
         large,
-        Arc::new(RandomAdversary::new(pair(&[0, 0], &[0, 1]))),
+        Arc::new(RandomAdversary::new(pair(&[0, 0, 0], &[0, 0, 1]))),
         8,
         124,
     );

@@ -5,7 +5,7 @@ use ratatui::Frame;
 
 use crate::analysis::PROBABILITY_EPSILON;
 
-use super::app::{ExactView, SecurityView};
+use super::app::{ExactPair, ExactView, SecurityView};
 use super::config::encode_hex;
 
 struct SecurityRow {
@@ -13,6 +13,18 @@ struct SecurityRow {
     result: String,
     evidence: String,
     color: Color,
+}
+
+/// Formats a probability for terminal tables, switching to scientific
+/// notation for the very small values analytic models produce.
+pub(crate) fn format_probability(probability: f64) -> String {
+    if probability == 0.0 {
+        "0".to_owned()
+    } else if probability < 1e-4 {
+        format!("{probability:.4e}")
+    } else {
+        format!("{probability:.8}")
+    }
 }
 
 /// Renders security claims without mixing exact analysis and empirical runs.
@@ -49,15 +61,24 @@ fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
             format!("All {messages} message-conditioned distributions are identical"),
             Color::LightGreen,
         ),
+        SecurityView::ProvenPerfect { reason } => (
+            "PASS · proven".to_owned(),
+            reason.clone(),
+            Color::LightGreen,
+        ),
         SecurityView::NotPerfect { counterexample, .. } => (
             "FAIL".to_owned(),
+            format_counterexample(counterexample),
+            Color::Red,
+        ),
+        SecurityView::ProvenInsecure {
+            counterexample,
+            reason,
+        } => (
+            "FAIL · witness".to_owned(),
             format!(
-                "m={}/{} c={}: P0={:.6}, P1={:.6}",
-                short(&encode_hex(&counterexample.m0)),
-                short(&encode_hex(&counterexample.m1)),
-                short(&counterexample.ciphertext.label()),
-                counterexample.p0,
-                counterexample.p1
+                "{reason}; witness {}",
+                format_counterexample(counterexample)
             ),
             Color::Red,
         ),
@@ -68,12 +89,12 @@ fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
         ),
     };
     let (semantic_result, semantic_evidence, semantic_color) = match &exact.security {
-        SecurityView::Perfect { .. } => (
+        SecurityView::Perfect { .. } | SecurityView::ProvenPerfect { .. } => (
             "PASS".to_owned(),
             "Zero optimal advantage; equivalent to perfect security here".to_owned(),
             Color::LightGreen,
         ),
-        SecurityView::NotPerfect { .. } => (
+        SecurityView::NotPerfect { .. } | SecurityView::ProvenInsecure { .. } => (
             "FAIL".to_owned(),
             "The perfect-security witness is a distinguishing message pair".to_owned(),
             Color::Red,
@@ -85,20 +106,39 @@ fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
         ),
     };
 
-    let analysis = &exact.analysis;
-    let pair_indistinguishable = analysis.total_variation <= PROBABILITY_EPSILON;
+    let (pair_indistinguishable, pair_evidence) = match &exact.analysis {
+        ExactPair::Enumerated(analysis) => (
+            analysis.total_variation <= PROBABILITY_EPSILON,
+            format!(
+                "m0={} m1={}: TV = {:.8}; optimal win = {:.8}",
+                short(&encode_hex(&exact.pair.m0)),
+                short(&encode_hex(&exact.pair.m1)),
+                analysis.total_variation,
+                analysis.optimal_success
+            ),
+        ),
+        ExactPair::Analytic { report, .. } => (
+            report.total_variation <= PROBABILITY_EPSILON,
+            format!(
+                "m0={} m1={}: TV = {:.8}; optimal win = {:.8}",
+                short(&encode_hex(&exact.pair.m0)),
+                short(&encode_hex(&exact.pair.m1)),
+                report.total_variation,
+                report.optimal_success
+            ),
+        ),
+    };
     let pair_result = if pair_indistinguishable {
         "0 ADVANTAGE".to_owned()
     } else {
-        format!("ADV = {:.6}", analysis.optimal_advantage)
+        format!(
+            "ADV = {:.6}",
+            match &exact.analysis {
+                ExactPair::Enumerated(analysis) => analysis.optimal_advantage,
+                ExactPair::Analytic { report, .. } => report.optimal_advantage,
+            }
+        )
     };
-    let pair_evidence = format!(
-        "m0={} m1={}: TV = {:.8}; optimal win = {:.8}",
-        short(&encode_hex(&exact.pair.m0)),
-        short(&encode_hex(&exact.pair.m1)),
-        analysis.total_variation,
-        analysis.optimal_success
-    );
 
     vec![
         SecurityRow {
@@ -136,6 +176,17 @@ fn security_rows(exact: &ExactView) -> Vec<SecurityRow> {
             color: Color::DarkGray,
         },
     ]
+}
+
+fn format_counterexample(counterexample: &crate::analysis::SecurityCounterexample) -> String {
+    format!(
+        "m={}/{} c={}: P0={}, P1={}",
+        short(&encode_hex(&counterexample.m0)),
+        short(&encode_hex(&counterexample.m1)),
+        short(&counterexample.ciphertext.label()),
+        format_probability(counterexample.p0),
+        format_probability(counterexample.p1)
+    )
 }
 
 fn short(value: &str) -> String {

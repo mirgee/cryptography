@@ -2,7 +2,10 @@ use std::any::Any;
 
 use rand::RngCore;
 
-use crate::core::{Cipher, Ciphertext, EnumerableCipher, Error, Key, Message, Result, WeightedKey};
+use crate::core::{
+    Cipher, Ciphertext, DistributionModel, EnumerableCipher, Error, Key, Message, Result,
+    WeightedKey,
+};
 
 use super::validate_plain_ciphertext;
 
@@ -66,5 +69,11 @@ impl EnumerableCipher for IdentityCipher {
             key: Vec::new(),
             probability: 1.0,
         }])
+    }
+
+    fn analytic_model(&self) -> Option<DistributionModel> {
+        Some(DistributionModel::PointMass {
+            byte_len: self.message_len,
+        })
     }
 }

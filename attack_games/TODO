@@ -1,7 +1,3 @@
-# Fixes
-
-* key_probability: Hamming-weight closed form in log space; fixes underflow
-
 # New ciphers
 
 * Even-parity OTP: parity(c)=parity(m); Shannon witness; TV=1
@@ -11,10 +7,6 @@
 
 * Biased-OTP MAP recovery: argmax_m P[m|c], closed form
 * Prove likelihood-ratio optimality ((1+TV)/2 upper bound)
-* Biased-OTP exact analysis without full key enumeration: aggregate conditional
-  ciphertext distributions over Hamming-weight key classes so the optimal
-  likelihood adversary works for messages beyond the 4,096-key limit
-  (n >= 2), instead of enumerating all 256^n keys
 
 # New games (engine v2)
 

@@ -7,9 +7,10 @@ use ratatui::widgets::{
 };
 use ratatui::Frame;
 
-use crate::analysis::{ConfidenceInterval, RunningStats};
+use crate::analysis::{AnalyticPairReport, ConfidenceInterval, PairAnalysis, RunningStats};
+use crate::core::DistributionModel;
 
-use super::app::{App, ExactView, Tab};
+use super::app::{App, ExactPair, RunStatus, Tab};
 use super::config::{CipherChoice, ExperimentForm, Field};
 use super::{preview, security};
 
@@ -26,7 +27,15 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         ])
         .split(frame.area());
 
-    let title = format!(" Attack Games — Chapter 2 | {}  ", app.tab.label());
+    let status = match app.status {
+        RunStatus::Idle => String::new(),
+        status => format!(" | {}", status.label()),
+    };
+    let title = format!(
+        " Attack Games — Chapter 2 | {}{}  ",
+        app.tab.label(),
+        status
+    );
     let header = Paragraph::new(title).block(Block::default().borders(Borders::ALL));
     frame.render_widget(header, outer[0]);
 
@@ -435,13 +444,13 @@ fn render_chart(
 fn render_exact(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let Some(exact) = &app.exact else {
         let message = app.last_error.as_deref().unwrap_or(
-            "Press x to enumerate exact distributions. Large spaces are rejected, not sampled.",
+            "Press x to compute exact distributions: enumerated for small spaces, analytic for large.",
         );
         frame.render_widget(
             Paragraph::new(message)
                 .block(
                     Block::default()
-                        .title(" EXACT / EXHAUSTIVE analysis ")
+                        .title(" EXHAUSTIVE analysis ")
                         .borders(Borders::ALL),
                 )
                 .wrap(Wrap { trim: true }),
@@ -455,15 +464,72 @@ fn render_exact(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .constraints([Constraint::Length(8), Constraint::Min(5)])
         .split(area);
     security::render_security_table(frame, exact, sections[0]);
-    let tables = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
-        .split(sections[1]);
-    render_heatmap(frame, app, exact, tables[0]);
-    render_distribution_comparison(frame, app, exact, tables[1]);
+    match &exact.analysis {
+        ExactPair::Enumerated(analysis) => {
+            let tables = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
+                .split(sections[1]);
+            render_heatmap(frame, app, analysis, tables[0]);
+            render_distribution_comparison(frame, app, analysis, tables[1]);
+        }
+        ExactPair::Analytic { model, report } => {
+            render_analytic_model(frame, model, report, sections[1]);
+        }
+    }
 }
 
-fn render_heatmap(frame: &mut Frame<'_>, app: &App, exact: &ExactView, area: Rect) {
+/// Renders the compact analytic view: the structural formula, the pairwise
+/// quantities, and the largest-discrepancy witness. The `256^n`-element
+/// support cannot be tabulated, so this replaces the heatmap and comparison
+/// tables for spaces beyond enumeration.
+fn render_analytic_model(
+    frame: &mut Frame<'_>,
+    model: &DistributionModel,
+    report: &AnalyticPairReport,
+    area: Rect,
+) {
+    let mut lines = vec![
+        Line::from(Span::styled(
+            "CONDITIONAL DISTRIBUTION MODEL",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(model.describe()),
+        Line::from(format!(
+            "TV = {:.8}; optimal win = {:.8}; advantage = {:.8}",
+            report.total_variation, report.optimal_success, report.optimal_advantage
+        )),
+    ];
+    match &report.counterexample {
+        Some(counterexample) => {
+            lines.push(Line::from(format!(
+                "Witness c = {}: P[c|m0] = {}, P[c|m1] = {}",
+                short_label(&counterexample.ciphertext.label(), 32),
+                security::format_probability(counterexample.p0),
+                security::format_probability(counterexample.p1)
+            )));
+        }
+        None => {
+            lines.push(Line::from(
+                "No distinguishing ciphertext: the two distributions are identical.",
+            ));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .title(" DISTRIBUTION MODEL ")
+                    .borders(Borders::ALL),
+            )
+            .wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
+fn render_heatmap(frame: &mut Frame<'_>, app: &App, analysis: &PairAnalysis, area: Rect) {
     let ciphertexts = app.visible_ciphertexts();
     let offset = app
         .distribution_offset
@@ -474,7 +540,7 @@ fn render_heatmap(frame: &mut Frame<'_>, app: &App, exact: &ExactView, area: Rec
         .skip(offset)
         .take(visible_columns)
         .collect::<Vec<_>>();
-    let witness = exact.analysis.counterexample.as_ref();
+    let witness = analysis.counterexample.as_ref();
     let mut header_cells = vec![Cell::from("m \\ c")];
     header_cells.extend(visible.iter().map(|ciphertext| {
         let short = short_label(&ciphertext.label(), 8);
@@ -485,18 +551,17 @@ fn render_heatmap(frame: &mut Frame<'_>, app: &App, exact: &ExactView, area: Rec
         };
         Cell::from(short).style(style)
     }));
-    let max_probability = exact
-        .analysis
+    let max_probability = analysis
         .distribution0
         .probabilities()
         .values()
-        .chain(exact.analysis.distribution1.probabilities().values())
+        .chain(analysis.distribution1.probabilities().values())
         .copied()
         .fold(0.0f64, f64::max)
         .max(f64::MIN_POSITIVE);
     let rows = [
-        ("m0", &exact.analysis.distribution0),
-        ("m1", &exact.analysis.distribution1),
+        ("m0", &analysis.distribution0),
+        ("m1", &analysis.distribution1),
     ]
     .into_iter()
     .map(|(label, distribution)| {
@@ -535,20 +600,25 @@ fn render_heatmap(frame: &mut Frame<'_>, app: &App, exact: &ExactView, area: Rec
     );
 }
 
-fn render_distribution_comparison(frame: &mut Frame<'_>, app: &App, exact: &ExactView, area: Rect) {
+fn render_distribution_comparison(
+    frame: &mut Frame<'_>,
+    app: &App,
+    analysis: &PairAnalysis,
+    area: Rect,
+) {
     let ciphertexts = app.visible_ciphertexts();
     let offset = app
         .distribution_offset
         .min(ciphertexts.len().saturating_sub(1));
     let row_limit = area.height.saturating_sub(4) as usize;
-    let witness = exact.analysis.counterexample.as_ref();
+    let witness = analysis.counterexample.as_ref();
     let rows = ciphertexts
         .iter()
         .skip(offset)
         .take(row_limit)
         .map(|ciphertext| {
-            let p0 = exact.analysis.distribution0.probability(ciphertext);
-            let p1 = exact.analysis.distribution1.probability(ciphertext);
+            let p0 = analysis.distribution0.probability(ciphertext);
+            let p1 = analysis.distribution1.probability(ciphertext);
             let difference = (p0 - p1).abs();
             let style = if witness.is_some_and(|example| &example.ciphertext == ciphertext) {
                 Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
@@ -663,8 +733,8 @@ mod tests {
         assert!(text.contains("Semantic security, selected pair"));
         assert!(text.contains("0.00390625"));
         assert!(text.contains("Perfect security"));
-        assert!(text.contains("PASS"));
-        assert!(text.contains("All 256 message-conditioned distributions"));
+        assert!(text.contains("PASS · proven"));
+        assert!(text.contains("uniform key"));
         assert!(text.contains("Message recovery"));
         assert!(text.contains("NOT MODELED"));
         assert!(text.contains("SECURITY"));
@@ -703,16 +773,17 @@ mod tests {
         assert!(text.contains("fair coin"));
         assert!(text.contains("→ guess"));
         assert!(text.contains("Challenger encrypted m0"));
-        assert!(text.contains("Fixed-seed illustration only"));
+        assert!(text.contains("for this fixed sample"));
     }
 
     #[test]
-    fn large_cipher_preview_remains_visible_and_errors_are_not_duplicated() {
+    fn large_cipher_preview_shows_analytic_evidence_and_starts() {
         let mut app = App::new();
         app.form.adversary = crate::tui::AdversaryChoice::Optimal;
         app.form.message_len = "4".to_owned();
         app.form.m0 = "00000000".to_owned();
         app.form.m1 = "00000001".to_owned();
+        app.form.trials = "4".to_owned();
         app.refresh_preview();
         app.refresh_config_status();
         let backend = TestBackend::new(160, 42);
@@ -720,18 +791,58 @@ mod tests {
         terminal.draw(|frame| draw(frame, &app)).unwrap();
         let text = buffer_text(&terminal);
         assert!(text.contains("c  = m0 XOR k ="));
-        assert!(text.contains("No example guess from the selected adversary"));
-        assert!(text.contains("Invalid:"));
-        assert!(text.contains("Start disabled"));
-        assert_eq!(text.matches("enumeration limit exceeded").count(), 1);
+        assert!(text.contains("P[c | m0] ="));
+        assert!(!text.contains("Invalid:"));
 
         app.start_current();
+        assert_eq!(app.status, crate::tui::RunStatus::Running);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.status != crate::tui::RunStatus::Completed {
+            app.poll_worker();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn sixteen_byte_exact_view_renders_the_analytic_model() {
+        let mut app = App::new();
+        app.form.adversary = crate::tui::AdversaryChoice::Optimal;
+        app.form.message_len = "16".to_owned();
+        app.form.m0 = "00".repeat(16);
+        app.form.m1 = format!("{}01", "00".repeat(15));
+        app.refresh_exact();
+        app.tab = Tab::ExactAnalysis;
+        let backend = TestBackend::new(160, 42);
+        let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, &app)).unwrap();
         let text = buffer_text(&terminal);
-        assert_eq!(text.matches("enumeration limit exceeded").count(), 1);
-        assert!(app.last_error.is_none());
-        assert_eq!(app.status, crate::tui::RunStatus::Idle);
-        assert_eq!(app.tab, crate::tui::Tab::Configuration);
+        assert!(text.contains("DISTRIBUTION MODEL"));
+        assert!(text.contains("2^(-128)"));
+        assert!(text.contains("PASS · proven"));
+        assert!(text.contains("0 ADVANTAGE"));
+        assert!(text.contains("TV = 0.00000000"));
+    }
+
+    #[test]
+    fn sixteen_byte_biased_exact_view_renders_the_witness() {
+        let mut app = App::new();
+        app.form.cipher = crate::tui::CipherChoice::BiasedOneTimePad;
+        app.form.adversary = crate::tui::AdversaryChoice::Optimal;
+        app.form.parameter = "0.9".to_owned();
+        app.form.message_len = "16".to_owned();
+        app.form.m0 = "00".repeat(16);
+        app.form.m1 = format!("{}01", "00".repeat(15));
+        app.refresh_exact();
+        app.tab = Tab::ExactAnalysis;
+        let backend = TestBackend::new(160, 42);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("DISTRIBUTION MODEL"));
+        assert!(text.contains("Witness c ="));
+        assert!(text.contains("FAIL"));
+        assert!(text.contains("ADV = 0.400000"));
     }
 
     #[test]

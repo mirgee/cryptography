@@ -3,7 +3,8 @@ use std::any::Any;
 use rand::RngCore;
 
 use crate::core::{
-    checked_space_size, Cipher, Ciphertext, EnumerableCipher, Key, Message, Result, WeightedKey,
+    checked_space_size, Cipher, Ciphertext, DistributionModel, EnumerableCipher, Key, Message,
+    Result, WeightedKey,
 };
 
 use super::{uniform_key, validate_plain_ciphertext, xor_with_key};
@@ -60,5 +61,11 @@ impl EnumerableCipher for OneTimePad {
             .into_iter()
             .map(|key| WeightedKey { key, probability })
             .collect())
+    }
+
+    fn analytic_model(&self) -> Option<DistributionModel> {
+        Some(DistributionModel::Uniform {
+            byte_len: self.message_len,
+        })
     }
 }

@@ -3,8 +3,8 @@ use std::any::Any;
 use rand::RngCore;
 
 use crate::core::{
-    checked_space_size, Cipher, Ciphertext, EnumerableCipher, Error, Key, Message, Result,
-    WeightedKey,
+    checked_space_size, Cipher, Ciphertext, DistributionModel, EnumerableCipher, Error, Key,
+    Message, Result, WeightedKey,
 };
 
 use super::{uniform_key, xor_with_key};
@@ -103,5 +103,12 @@ impl EnumerableCipher for LeakedBitOneTimePad {
             .into_iter()
             .map(|key| WeightedKey { key, probability })
             .collect())
+    }
+
+    fn analytic_model(&self) -> Option<DistributionModel> {
+        Some(DistributionModel::LeakedBit {
+            byte_len: self.message_len,
+            bit_index: self.bit_index,
+        })
     }
 }

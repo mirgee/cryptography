@@ -3,8 +3,8 @@ use std::any::Any;
 use rand::{Rng, RngCore};
 
 use crate::core::{
-    checked_space_size, validate_probability, Cipher, Ciphertext, EnumerableCipher, Key, Message,
-    Result, WeightedKey,
+    checked_space_size, validate_probability, Cipher, Ciphertext, DistributionModel,
+    EnumerableCipher, Key, Message, Result, WeightedKey,
 };
 
 use super::{validate_plain_ciphertext, xor_with_key};
@@ -113,6 +113,13 @@ impl EnumerableCipher for BiasedOneTimePad {
             })
             .filter(|weighted| weighted.probability > 0.0)
             .collect())
+    }
+
+    fn analytic_model(&self) -> Option<DistributionModel> {
+        Some(DistributionModel::ProductBits {
+            byte_len: self.message_len,
+            prob_one: self.probability_one,
+        })
     }
 }
 
