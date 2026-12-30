@@ -5,7 +5,6 @@
 
 # Analysis, proofs, and stats
 
-* Biased-OTP MAP recovery: argmax_m P[m|c], closed form
 * Prove likelihood-ratio optimality ((1+TV)/2 upper bound)
 
 # New games (engine v2)

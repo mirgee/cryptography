@@ -9,10 +9,14 @@ use ratatui::Frame;
 use crate::adversaries::{
     BiasedKeyAdversary, LeakedBitAdversary, OptimalLikelihoodAdversary, RepeatingXorAdversary,
 };
-use crate::analysis::PROBABILITY_EPSILON;
-use crate::core::{Adversary, ChallengePair, ChallengeView, Ciphertext, Error, Key, Result};
+use crate::analysis::{map_recovery, recovery_probability, PROBABILITY_EPSILON};
+use crate::ciphers::BiasedOneTimePad;
+use crate::core::{
+    Adversary, ChallengePair, ChallengeView, Cipher, Ciphertext, Error, Key, Result,
+};
 
 use super::config::{encode_hex, AdversaryChoice, CipherChoice, ExperimentForm};
+use super::security::format_probability;
 
 const EXAMPLE_BIT: bool = false;
 const EXAMPLE_CHALLENGER_SEED: u64 = 0x6174_7461_636b_0001;
@@ -41,6 +45,12 @@ enum Evidence {
     },
 }
 
+#[derive(Clone, Debug)]
+struct MapPreview {
+    recovered_message: Option<Vec<u8>>,
+    recovery_probability: f64,
+}
+
 /// A deterministic, illustrative encryption and adversary decision.
 ///
 /// This is deliberately separate from the real security game: the fixed bit and
@@ -55,6 +65,7 @@ pub struct ExampleView {
     ciphertext: Ciphertext,
     guess: Option<bool>,
     evidence: Option<Evidence>,
+    map_recovery: Option<MapPreview>,
 }
 
 impl ExampleView {
@@ -85,6 +96,7 @@ impl ExampleView {
         };
         let guess = trial.guess(&view, &mut adversary_rng)?;
         let evidence = evidence_for(configuration.adversary.as_ref(), &view)?;
+        let map_recovery = map_preview_for(configuration.cipher.cipher().as_ref(), &view)?;
 
         Ok(Self {
             cipher: form.cipher,
@@ -95,6 +107,7 @@ impl ExampleView {
             ciphertext,
             guess: Some(guess),
             evidence: Some(evidence),
+            map_recovery,
         })
     }
 
@@ -201,11 +214,30 @@ impl ExampleView {
                         .unwrap_or("?")
                 )));
             }
-            CipherChoice::OneTimePad | CipherChoice::BiasedOneTimePad => {
+            CipherChoice::OneTimePad => {
                 lines.push(Line::from(format!(
                     "c  = m0 XOR k = {}",
                     encode_hex(&self.ciphertext.body)
                 )));
+            }
+            CipherChoice::BiasedOneTimePad => {
+                lines.push(Line::from(format!(
+                    "c  = m0 XOR k = {}",
+                    encode_hex(&self.ciphertext.body)
+                )));
+                if let Some(map_recovery) = &self.map_recovery {
+                    if let Some(recovered) = &map_recovery.recovered_message {
+                        lines.push(Line::from(format!(
+                            "MAP RECOVERY: Most likely plaintext is {} with probability {}",
+                            encode_hex(recovered),
+                            format_probability(map_recovery.recovery_probability)
+                        )));
+                    } else {
+                        lines.push(Line::from(
+                            "MAP RECOVERY: Every plaintext is equally likely",
+                        ));
+                    }
+                }
             }
         }
 
@@ -321,6 +353,21 @@ fn evidence_for(adversary: &dyn Adversary, view: &ChallengeView<'_>) -> Result<E
         Ok(Evidence::LeakedBits { leaked, bit0, bit1 })
     } else {
         Ok(Evidence::Random)
+    }
+}
+
+fn map_preview_for(cipher: &dyn Cipher, view: &ChallengeView<'_>) -> Result<Option<MapPreview>> {
+    if let Some(biased) = cipher.as_any().downcast_ref::<BiasedOneTimePad>() {
+        let probability_one = biased.probability_one();
+        let recovered_message = map_recovery(probability_one, &view.ciphertext.body)?;
+        let recovery_probability =
+            recovery_probability(probability_one, view.ciphertext.body.len() * 8)?;
+        Ok(Some(MapPreview {
+            recovered_message,
+            recovery_probability,
+        }))
+    } else {
+        Ok(None)
     }
 }
 
