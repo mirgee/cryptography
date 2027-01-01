@@ -82,6 +82,89 @@ impl DistributionModel {
         }
     }
 
+    /// Whether the model assigns `(message, ciphertext)` nonzero probability:
+    /// `Pr[E(K,m) = c] > 0`, i.e. some key with *positive* probability maps
+    /// `m` to `c`. Each variant checks its structural support directly.
+    ///
+    /// The distinction from "some key, any key, can encrypt `m` to `c`"
+    /// matters for degenerate keys: with `prob_one` in `{0, 1}` the biased
+    /// OTP's key is deterministic, and almost every ciphertext is
+    /// unreachable even though `c XOR m` names a *conceivable* key whose
+    /// probability is zero.
+    pub fn in_support(&self, message: &[u8], ciphertext: &Ciphertext) -> bool {
+        match self {
+            // Deterministic identity: the only ciphertext is the message
+            // itself.
+            Self::PointMass { byte_len } => {
+                message.len() == *byte_len
+                    && ciphertext.leaked_bit.is_none()
+                    && ciphertext.body == message
+            }
+            // Uniform OTP: every byte string of the right length is
+            // reachable, each by exactly one key.
+            Self::Uniform { byte_len } => {
+                message.len() == *byte_len
+                    && ciphertext.leaked_bit.is_none()
+                    && ciphertext.body.len() == *byte_len
+            }
+            // Independent biased bits: with an interior bias
+            // `0 < p < 1` every bit pattern has positive probability, so
+            // the support is again just the length-matching bodies. A
+            // degenerate bias pins the key, leaving exactly one ciphertext
+            // per message: the message itself for all-zero keys, its
+            // bitwise complement for all-one keys.
+            Self::ProductBits { byte_len, prob_one } => {
+                if message.len() != *byte_len
+                    || ciphertext.leaked_bit.is_some()
+                    || ciphertext.body.len() != *byte_len
+                {
+                    return false;
+                }
+                if *prob_one > 0.0 && *prob_one < 1.0 {
+                    return true;
+                }
+                message
+                    .iter()
+                    .zip(&ciphertext.body)
+                    .all(|(message_byte, ciphertext_byte)| {
+                        if *prob_one == 0.0 {
+                            ciphertext_byte == message_byte
+                        } else {
+                            *ciphertext_byte == !*message_byte
+                        }
+                    })
+            }
+            // Repeating key: the derived key byte `c[i] XOR m[i]` must
+            // agree across every slot the repeated key occupies. The first
+            // `key_len` positions impose no constraint (the key can take
+            // any value there); each later position must extend the same
+            // period. When `key_len >= byte_len` the range is empty and
+            // every length-matching ciphertext is reachable — an effective
+            // one-time pad.
+            Self::RepeatedKey { byte_len, key_len } => {
+                message.len() == *byte_len
+                    && ciphertext.leaked_bit.is_none()
+                    && ciphertext.body.len() == *byte_len
+                    && (*key_len..*byte_len).all(|index| {
+                        (ciphertext.body[index] ^ message[index])
+                            == (ciphertext.body[index - key_len] ^ message[index - key_len])
+                    })
+            }
+            // Leaked-bit OTP: the padded body accepts every string of the
+            // right length, but the separately carried plaintext bit must
+            // match the message's bit at the leaked position.
+            Self::LeakedBit {
+                byte_len,
+                bit_index,
+            } => {
+                message.len() == *byte_len
+                    && ciphertext.body.len() == *byte_len
+                    && ciphertext.leaked_bit
+                        == Some((message[bit_index / 8] >> (bit_index % 8)) & 1 == 1)
+            }
+        }
+    }
+
     /// `Pr[E(K,m) = c]` under this model.
     ///
     /// Uniform-family probabilities are exact powers of two; the independent
@@ -89,43 +172,18 @@ impl DistributionModel {
     /// the model's byte length; anything outside the support is zero.
     pub fn probability(&self, message: &[u8], ciphertext: &Ciphertext) -> f64 {
         match self {
-            Self::Uniform { byte_len } => {
-                if message.len() == *byte_len
-                    && ciphertext.leaked_bit.is_none()
-                    && ciphertext.body.len() == *byte_len
-                {
+            Self::Uniform { byte_len } | Self::LeakedBit { byte_len, .. } => {
+                if self.in_support(message, ciphertext) {
                     0.5f64.powi((byte_len * 8) as i32)
                 } else {
                     0.0
                 }
             }
             Self::RepeatedKey { byte_len, key_len } => {
-                if message.len() != *byte_len
-                    || ciphertext.leaked_bit.is_some()
-                    || ciphertext.body.len() != *byte_len
-                {
-                    return 0.0;
-                }
-                for index in *key_len..*byte_len {
-                    if (ciphertext.body[index] ^ message[index])
-                        != (ciphertext.body[index - key_len] ^ message[index - key_len])
-                    {
-                        return 0.0;
-                    }
-                }
-                0.5f64.powi(((*key_len).min(*byte_len) * 8) as i32)
-            }
-            Self::LeakedBit {
-                byte_len,
-                bit_index,
-            } => {
-                if message.len() != *byte_len || ciphertext.body.len() != *byte_len {
-                    return 0.0;
-                }
-                let message_bit = (message[bit_index / 8] >> (bit_index % 8)) & 1 == 1;
-                match ciphertext.leaked_bit {
-                    Some(leaked) if leaked == message_bit => 0.5f64.powi((byte_len * 8) as i32),
-                    _ => 0.0,
+                if self.in_support(message, ciphertext) {
+                    0.5f64.powi(((*key_len).min(*byte_len) * 8) as i32)
+                } else {
+                    0.0
                 }
             }
             _ => self.log_probability(message, ciphertext).exp(),
@@ -138,34 +196,19 @@ impl DistributionModel {
     /// model's byte length; a mismatched message or ciphertext is outside the
     /// support and receives log-probability `-inf`.
     pub fn log_probability(&self, message: &[u8], ciphertext: &Ciphertext) -> f64 {
+        if !self.in_support(message, ciphertext) {
+            return f64::NEG_INFINITY;
+        }
+        const NEG_LN_256: f64 = -8.0 * LN_2;
         match self {
-            Self::PointMass { byte_len } => {
-                if message.len() == *byte_len
-                    && ciphertext.leaked_bit.is_none()
-                    && ciphertext.body == message
-                {
-                    0.0
-                } else {
-                    f64::NEG_INFINITY
-                }
+            Self::PointMass { .. } => 0.0,
+            Self::Uniform { byte_len } | Self::LeakedBit { byte_len, .. } => {
+                *byte_len as f64 * NEG_LN_256
             }
-            Self::Uniform { byte_len } => {
-                if message.len() == *byte_len
-                    && ciphertext.leaked_bit.is_none()
-                    && ciphertext.body.len() == *byte_len
-                {
-                    -(*byte_len as f64) * 8.0 * LN_2
-                } else {
-                    f64::NEG_INFINITY
-                }
+            Self::RepeatedKey { byte_len, key_len } => {
+                (*key_len).min(*byte_len) as f64 * NEG_LN_256
             }
-            Self::ProductBits { byte_len, prob_one } => {
-                if message.len() != *byte_len
-                    || ciphertext.leaked_bit.is_some()
-                    || ciphertext.body.len() != *byte_len
-                {
-                    return f64::NEG_INFINITY;
-                }
+            Self::ProductBits { prob_one, .. } => {
                 let mut log_probability = 0.0;
                 for (message_byte, ciphertext_byte) in message.iter().zip(&ciphertext.body) {
                     for bit in 0..8 {
@@ -184,35 +227,6 @@ impl DistributionModel {
                     }
                 }
                 log_probability
-            }
-            Self::RepeatedKey { byte_len, key_len } => {
-                if message.len() != *byte_len
-                    || ciphertext.leaked_bit.is_some()
-                    || ciphertext.body.len() != *byte_len
-                {
-                    return f64::NEG_INFINITY;
-                }
-                for index in *key_len..*byte_len {
-                    if (ciphertext.body[index] ^ message[index])
-                        != (ciphertext.body[index - key_len] ^ message[index - key_len])
-                    {
-                        return f64::NEG_INFINITY;
-                    }
-                }
-                -((*key_len).min(*byte_len) as f64) * 8.0 * LN_2
-            }
-            Self::LeakedBit {
-                byte_len,
-                bit_index,
-            } => {
-                if message.len() != *byte_len || ciphertext.body.len() != *byte_len {
-                    return f64::NEG_INFINITY;
-                }
-                let message_bit = (message[bit_index / 8] >> (bit_index % 8)) & 1 == 1;
-                match ciphertext.leaked_bit {
-                    Some(leaked) if leaked == message_bit => -(*byte_len as f64) * 8.0 * LN_2,
-                    _ => f64::NEG_INFINITY,
-                }
             }
         }
     }
@@ -352,5 +366,122 @@ mod tests {
             f64::NEG_INFINITY,
             "a missing leaked bit is outside the support"
         );
+    }
+
+    #[test]
+    fn uniform_support_is_exactly_the_length_matching_bodies() {
+        let model = DistributionModel::Uniform { byte_len: 1 };
+        assert!(model.in_support(&[7], &Ciphertext::new(vec![0xab])));
+        assert!(!model.in_support(&[7, 7], &Ciphertext::new(vec![0xab])));
+        assert!(!model.in_support(&[7], &Ciphertext::new(vec![0xab, 0xcd])));
+        assert!(!model.in_support(&[7], &Ciphertext::with_leaked_bit(vec![0xab], false)));
+    }
+
+    #[test]
+    fn point_mass_support_is_the_message_itself() {
+        let model = DistributionModel::PointMass { byte_len: 2 };
+        assert!(model.in_support(&[1, 2], &Ciphertext::new(vec![1, 2])));
+        assert!(!model.in_support(&[1, 2], &Ciphertext::new(vec![1, 3])));
+        assert!(!model.in_support(&[1, 2], &Ciphertext::with_leaked_bit(vec![1, 2], false)));
+    }
+
+    #[test]
+    fn product_bits_support_respects_degenerate_biases() {
+        // An interior bias leaves every length-matching body reachable.
+        let interior = DistributionModel::ProductBits {
+            byte_len: 1,
+            prob_one: 0.25,
+        };
+        assert!(interior.in_support(&[0], &Ciphertext::new(vec![0xff])));
+        assert!(!interior.in_support(&[0], &Ciphertext::with_leaked_bit(vec![0xff], false)));
+
+        // All-zero keys: the only ciphertext is the message itself.
+        let zero_key = DistributionModel::ProductBits {
+            byte_len: 1,
+            prob_one: 0.0,
+        };
+        assert!(zero_key.in_support(&[0x55], &Ciphertext::new(vec![0x55])));
+        assert!(!zero_key.in_support(&[0x55], &Ciphertext::new(vec![0x54])));
+
+        // All-one keys: the only ciphertext is the bitwise complement.
+        let one_key = DistributionModel::ProductBits {
+            byte_len: 1,
+            prob_one: 1.0,
+        };
+        assert!(one_key.in_support(&[0x55], &Ciphertext::new(vec![0xaa])));
+        assert!(!one_key.in_support(&[0x55], &Ciphertext::new(vec![0x55])));
+    }
+
+    #[test]
+    fn repeated_key_support_is_the_periodic_coset() {
+        let model = DistributionModel::RepeatedKey {
+            byte_len: 3,
+            key_len: 2,
+        };
+        assert!(model.in_support(&[0, 0, 0], &Ciphertext::new(vec![0x11, 0x22, 0x11])));
+        assert!(!model.in_support(&[0, 0, 0], &Ciphertext::new(vec![0x11, 0x22, 0x33])));
+
+        // A key as long as the message leaves no period constraint at all.
+        let covering = DistributionModel::RepeatedKey {
+            byte_len: 2,
+            key_len: 3,
+        };
+        assert!(covering.in_support(&[0, 0], &Ciphertext::new(vec![0x12, 0x34])));
+    }
+
+    #[test]
+    fn leaked_bit_support_requires_the_matching_bit() {
+        let model = DistributionModel::LeakedBit {
+            byte_len: 1,
+            bit_index: 3,
+        };
+        assert!(model.in_support(&[0x08], &Ciphertext::with_leaked_bit(vec![0xff], true)));
+        assert!(!model.in_support(&[0x00], &Ciphertext::with_leaked_bit(vec![0xff], true)));
+        assert!(!model.in_support(&[0x08], &Ciphertext::new(vec![0xff])));
+    }
+
+    #[test]
+    fn in_support_agrees_with_probability_for_representative_points() {
+        let models = [
+            DistributionModel::PointMass { byte_len: 2 },
+            DistributionModel::Uniform { byte_len: 2 },
+            DistributionModel::ProductBits {
+                byte_len: 2,
+                prob_one: 0.3,
+            },
+            DistributionModel::ProductBits {
+                byte_len: 2,
+                prob_one: 0.0,
+            },
+            DistributionModel::ProductBits {
+                byte_len: 2,
+                prob_one: 1.0,
+            },
+            DistributionModel::RepeatedKey {
+                byte_len: 3,
+                key_len: 2,
+            },
+            DistributionModel::LeakedBit {
+                byte_len: 2,
+                bit_index: 7,
+            },
+        ];
+        for model in models {
+            for body in [[0u8, 0], [0, 1], [1, 0], [0xff, 0x01]] {
+                for leaked in [None, Some(false), Some(true)] {
+                    let ciphertext = match leaked {
+                        None => Ciphertext::new(body.to_vec()),
+                        Some(bit) => Ciphertext::with_leaked_bit(body.to_vec(), bit),
+                    };
+                    for message in [[0u8, 0], [0, 1]] {
+                        assert_eq!(
+                            model.in_support(&message, &ciphertext),
+                            model.probability(&message, &ciphertext) > 0.0,
+                            "model {model:?}, message {message:?}, ciphertext {ciphertext:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
