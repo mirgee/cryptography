@@ -33,6 +33,31 @@ impl CiphertextDistribution {
     pub fn total_probability(&self) -> f64 {
         self.probabilities.values().sum()
     }
+
+    /// Builds a distribution from explicit ciphertext probabilities.
+    ///
+    /// This is the escape hatch for small synthetic distributions that no
+    /// cipher enumerates, e.g. the decision-rule exhaustions in
+    /// `tests/likelihood_ratio_optimality.rs`. Every weight must be a finite
+    /// probability in `[0, 1]` and the entries must sum to one within the
+    /// enumeration tolerance; zero-probability entries are allowed and are
+    /// treated like omitted support elsewhere.
+    pub fn from_probabilities(probabilities: BTreeMap<Ciphertext, f64>) -> Result<Self> {
+        for probability in probabilities.values() {
+            if !probability.is_finite() || !(0.0..=1.0).contains(probability) {
+                return Err(Error::InvalidParameter(format!(
+                    "ciphertext probability must be finite and in [0, 1], got {probability}"
+                )));
+            }
+        }
+        let sum = probabilities.values().sum::<f64>();
+        if (sum - 1.0).abs() > DISTRIBUTION_SUM_TOLERANCE {
+            return Err(Error::InvalidParameter(format!(
+                "ciphertext probabilities sum to {sum}, not 1"
+            )));
+        }
+        Ok(Self { probabilities })
+    }
 }
 
 /// A concrete violation of equal ciphertext distributions.
